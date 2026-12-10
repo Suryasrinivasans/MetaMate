@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { WS_EVENTS, type DemoAnalytics } from '@metamate/shared';
+import type { DemoAnalytics } from '@metamate/shared';
 import { geminiJson } from '../integrations/aiProviderClient.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { ANALYTICS_SYSTEM } from '../prompts/prompts.js';
@@ -7,7 +7,7 @@ import { getAnalytics, upsertAnalytics } from '../storage/analyticsStore.js';
 import { getSessionContext, listMessages } from '../storage/conversationStore.js';
 import { listEscalationsForSession } from '../storage/escalationStore.js';
 import type { DemoAnalyticsRow } from '../storage/schema.js';
-import { emitSessionEvent } from './sessionHooks.js';
+import { publish } from './sessionHooks.js';
 
 const reportSchema = z.object({
   questionsAsked: z.array(z.string()).default([]),
@@ -25,7 +25,7 @@ export function toDto(row: DemoAnalyticsRow): DemoAnalytics {
 export async function generateAnalytics(sessionId: string): Promise<DemoAnalytics> {
   const ctx = await getSessionContext(sessionId);
   if (!ctx) throw new AppError(404, 'SESSION_NOT_FOUND', 'Demo session not found');
-  await emitSessionEvent(sessionId, WS_EVENTS.ANALYTICS_GENERATING);
+  await publish(sessionId, 'analytics:generating', {});
 
   const [messages, escalations] = await Promise.all([listMessages(sessionId), listEscalationsForSession(sessionId)]);
   const transcript = messages.map((m) => `${m.speaker}: ${m.text}`).join('\n').slice(0, 20_000);
@@ -44,8 +44,9 @@ export async function generateAnalytics(sessionId: string): Promise<DemoAnalytic
     escalationCount: escalations.length,
     ...report,
   });
-  await emitSessionEvent(sessionId, WS_EVENTS.ANALYTICS_READY);
-  return toDto(saved);
+  const dto = toDto(saved);
+  await publish(sessionId, 'analytics:ready', { analytics: dto });
+  return dto;
 }
 
 export async function getSessionAnalytics(sessionId: string): Promise<DemoAnalytics | null> {

@@ -6,10 +6,12 @@ import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { analyticsRoutes } from './routes/analyticsRoutes.js';
 import { demoRuntimeRoutes } from './routes/demoRuntimeRoutes.js';
 import { escalationRoutes } from './routes/escalationRoutes.js';
+import { productKnowledgeRoutes } from './routes/productKnowledgeRoutes.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import { healthRoutes } from './routes/healthRoutes.js';
 import { productRoutes } from './routes/productRoutes.js';
 import { demoSessionRoutes } from './routes/demoSessionRoutes.js';
+import { registerSessionLifecycleBridge } from './services/sessionLifecycleBridge.js';
 
 /**
  * Builds the Express app without starting a listener (see server.ts).
@@ -17,6 +19,9 @@ import { demoSessionRoutes } from './routes/demoSessionRoutes.js';
  */
 export function createApp(): express.Express {
   const app = express();
+
+  // Dev A's session service owns status; Dev B's agent cleanup runs when a demo ends.
+  registerSessionLifecycleBridge();
 
   app.disable('x-powered-by');
 
@@ -39,6 +44,7 @@ export function createApp(): express.Express {
   app.use('/api/products', productRoutes);
   app.use('/api/demo-sessions', demoSessionRoutes);
 
+  app.use('/api/products/:productId/knowledge', productKnowledgeRoutes);
   // Dev B: AI runtime, escalation and analytics routes
   app.use('/api', demoRuntimeRoutes);
   app.use('/api', escalationRoutes);

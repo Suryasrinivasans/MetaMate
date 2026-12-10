@@ -93,6 +93,9 @@ const environmentSchema = z.object({
   GOOGLE_REFRESH_TOKEN: z.string().optional(),
   GOOGLE_REDIRECT_URI: z.string().optional(),
   GOOGLE_CALENDAR_ID: z.string().default('primary'),
+  // LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET are declared once above and shared by
+  // Dev A's livekitClient (rooms, participant tokens) and Dev B's agent (screen + voice publishing).
+  GEMINI_TTS_MODEL: z.string().default('gemini-2.5-flash-preview-tts'),
 });
 
 const parsed = environmentSchema.safeParse(process.env);
@@ -125,14 +128,19 @@ export const environment = {
     redirectUri: parsed.data.GOOGLE_REDIRECT_URI,
     calendarId: parsed.data.GOOGLE_CALENDAR_ID,
   },
+  /**
+   * Each field is undefined when unset; LiveKit is usable only when all three are set
+   * (see isLiveKitConfigured in integrations/livekitClient.ts). Never log the key or secret.
+   */
+  livekit: {
+    url: parsed.data.LIVEKIT_URL,
+    apiKey: parsed.data.LIVEKIT_API_KEY,
+    apiSecret: parsed.data.LIVEKIT_API_SECRET,
+  },
+  geminiTtsModel: parsed.data.GEMINI_TTS_MODEL,
   allowedOrigins: parsed.data.FRONTEND_URL,
   /** null when not configured. Never log or serialise this value. */
   credentialEncryptionKey: parsed.data.CREDENTIALS_ENCRYPTION_KEY,
-  /** null unless URL, key and secret are all set. Never log or serialise the key or secret. */
-  livekit:
-    parsed.data.LIVEKIT_URL && parsed.data.LIVEKIT_API_KEY && parsed.data.LIVEKIT_API_SECRET
-      ? { url: parsed.data.LIVEKIT_URL, apiKey: parsed.data.LIVEKIT_API_KEY, apiSecret: parsed.data.LIVEKIT_API_SECRET }
-      : null,
   /** undefined when not configured. Never log or serialise this value. */
   sessionJoinSecret: parsed.data.SESSION_JOIN_SECRET,
 } as const;

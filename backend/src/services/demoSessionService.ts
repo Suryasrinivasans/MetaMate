@@ -135,6 +135,42 @@ async function closeRoomQuietly(roomName: string, sessionId: string): Promise<vo
   }
 }
 
+/** Lifecycle position, for recognising a request to re-enter a setup stage the session has passed. */
+const LIFECYCLE_RANK: Readonly<Record<SessionStatus, number>> = {
+  CREATED: 0,
+  INITIALIZING: 1,
+  READY: 2,
+  IN_PROGRESS: 3,
+  ESCALATING: 3,
+  COMPLETED: 4,
+  FAILED: 4,
+};
+
+/**
+ * Status requests from Dev B's orchestrator, registered via sessionHooks.setStatusHandler so this
+ * service stays the single owner of session status. Same shared state machine, plus two tolerances
+ * for the agent's fixed start sequence (INITIALIZING -> READY -> IN_PROGRESS):
+ *  - asking for the current status, or for an earlier setup stage the session has already passed
+ *    (sessions are READY as soon as their room exists), is a no-op;
+ *  - asking to end an already-ended session is a no-op.
+ * Reviving an ended session or skipping ahead illegally still fails with 409.
+ * Terminal requests also close the LiveKit room; they don't run onDemoSessionEnded handlers,
+ * because the orchestrator calling this is already doing its own cleanup.
+ */
+export async function applyRequestedStatus(sessionId: string, to: SessionStatus, extra: SessionStatusExtra = {}): Promise<void> {
+  const current = (await requireSession(sessionId)).status;
+  if (current === to) return;
+  if (canTransitionSessionStatus(current, to)) {
+    const terminal = isTerminalSessionStatus(to);
+    const updated = await transitionDemoSessionStatus(sessionId, to, terminal ? { endedAt: new Date(), ...extra } : extra);
+    if (terminal) await closeRoomQuietly(updated.roomName, sessionId);
+    return;
+  }
+  if (isTerminalSessionStatus(current) && isTerminalSessionStatus(to)) return;
+  if (!isTerminalSessionStatus(current) && LIFECYCLE_RANK[to] < LIFECYCLE_RANK[current]) return;
+  throw new AppError(409, 'INVALID_STATUS_TRANSITION', `A ${current.toLowerCase()} demo session cannot become ${to.toLowerCase()}`);
+}
+
 /** Re-creates the room if LiveKit closed it after its empty timeout (idempotent otherwise). */
 async function ensureRoom(session: DemoSessionRow): Promise<void> {
   try {

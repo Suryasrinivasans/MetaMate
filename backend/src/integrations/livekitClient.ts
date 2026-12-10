@@ -45,15 +45,27 @@ const ROLE_GRANTS: Readonly<Record<ParticipantRole, Omit<VideoGrant, 'room' | 'r
   },
 };
 
-export function isLiveKitConfigured(): boolean {
-  return environment.livekit !== null;
+interface LiveKitConfig {
+  url: string;
+  apiKey: string;
+  apiSecret: string;
 }
 
-function requireConfig(): NonNullable<typeof environment.livekit> {
-  if (!environment.livekit) {
+function config(): LiveKitConfig | null {
+  const { url, apiKey, apiSecret } = environment.livekit;
+  return url && apiKey && apiSecret ? { url, apiKey, apiSecret } : null;
+}
+
+export function isLiveKitConfigured(): boolean {
+  return config() !== null;
+}
+
+function requireConfig(): LiveKitConfig {
+  const current = config();
+  if (!current) {
     throw new AppError(503, 'LIVEKIT_UNAVAILABLE', 'Live meetings are not configured on this server yet.');
   }
-  return environment.livekit;
+  return current;
 }
 
 let roomService: RoomServiceClient | null = null;
