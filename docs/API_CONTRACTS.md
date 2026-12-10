@@ -41,10 +41,10 @@ Backend: `throw new AppError(status, code, message)`; `ErrorCode` is an alias of
 | `POST /api/products` | `CreateProductRequest` | `CreateProductResponse` (201 new, 200 if URL already exists) | Live (admin, local only, see below) |
 | `GET /api/products`, `GET /api/products/:id` | (none) | `Product[]`, `Product` | Live (admin, local only) |
 | `PATCH /api/products/:id` | `UpdateProductRequest` | `Product` | Live (admin, local only) |
-| `POST /api/demo-sessions` | `CreateDemoSessionRequest` | `CreateDemoSessionResponse` | Confirmed (join-key mechanism pending) |
-| `GET /api/demo-sessions/:id` | (none) | `DemoSession` | Confirmed |
-| `POST /api/demo-sessions/:id/join` | `JoinDemoSessionRequest` | `JoinDemoSessionResponse` | Confirmed |
-| `POST /api/demo-sessions/:id/start`, `/end` | (none) | `DemoSession` | Confirmed |
+| `POST /api/demo-sessions` | `CreateDemoSessionRequest` | `CreateDemoSessionResponse` (201) | Live (see Demo sessions API) |
+| `GET /api/demo-sessions/:id` | (none) | `DemoSession` | Live |
+| `POST /api/demo-sessions/:id/join` | `JoinDemoSessionRequest` | `JoinDemoSessionResponse` | Live |
+| `POST /api/demo-sessions/:id/start`, `/end` | `{ joinKey }` (changed: was none) | `DemoSession` | Live |
 | `GET/POST /api/team-members` | `CreateTeamMemberRequest` | `TeamMember[]`, `TeamMember` | Confirmed |
 | `PATCH /api/team-members/:id/availability` | `UpdateTeamMemberAvailabilityRequest` | `TeamMember` | Confirmed |
 | `POST /api/demo-sessions/:id/escalate` | `RequestEscalationRequest` | `Escalation` | **Proposed** (Dev B) |
@@ -117,6 +117,39 @@ Code: `routes/productRoutes.ts` (validation) → `services/productService.ts` (r
 ### Integration with Dev B (PROPOSED, not yet agreed)
 Dev B's browser login needs the product URL, `allowedDomains` and the decrypted credentials, **inside the backend only**. Proposed: Dev A adds a backend-only `getProductLoginConfig(productId)` in `productService`. It would return `{ url, allowedDomains, testUsername, testPassword }`, decrypted with `createCredentialCipher(...).decrypt(value, productCredentialContext(id))`. It is never exposed over HTTP, and its results must never be logged. Agree on it at the next kickoff. When credentials change via `PATCH`, any browser session already logged in with the old ones should be restarted (Dev B).
 
+## Demo sessions API (Live, Phase 2 Batch 1)
+Files: `routes/demoSessionRoutes.ts`, `services/demoSessionService.ts`, `storage/sessionStore.ts`, `storage/prospectStore.ts`, `integrations/livekitClient.ts`, `utils/sessionJoinToken.ts`.
+
+- **Create** (`POST /api/demo-sessions`): validates (strict; `prospect.name` 1–200, valid `email` ≤320, optional `company`/`jobTitle` ≤200), checks the product (404), always creates a **new** prospect row (never matched by email, so nobody can pull up another person's details), inserts the session (`CREATED`, room `mm-<sessionId>`), moves it to `INITIALIZING`, creates the LiveKit room, then `READY`. Room failure → session `FAILED` (safe `failureReason`), 502 `LIVEKIT_ERROR`. DB failure after the room exists → room deleted. Returns the prospect's `joinKey` once. No learning or AI is started.
+- **Join** (`POST /:id/join`, body `{ joinKey }`): the **role and identity come only from the signed key**; the body has no role field (unknown keys → 400). AGENT keys are refused over HTTP (403). Terminal session → 409 `SESSION_ENDED`; `CREATED`/`INITIALIZING` → 409 `SESSION_NOT_READY`. Re-creates the room if LiveKit closed it (idempotent). `Cache-Control: no-store`.
+- **Start** (`POST /:id/start`, body `{ joinKey }`, PROSPECT or HUMAN): `READY` → `IN_PROGRESS`, sets `startedAt`. Idempotent once in progress. It does not start the AI or the browser.
+- **End** (`POST /:id/end`, body `{ joinKey }`, **PROSPECT only**; HUMAN keys get 403, invited experts can only leave): non-terminal → `COMPLETED` + `endedAt`, deletes the LiveKit room (disconnects everyone), runs `onDemoSessionEnded` handlers once. Repeated end → 200 with the ended session (and retries room cleanup).
+- **Get** (`GET /:id`): public `DemoSession` (no `calendarEventId`, tokens or keys). Not authenticated yet (local only, like products).
+- **Errors:** 400 `VALIDATION_ERROR`, 401 `INVALID_JOIN_KEY` (malformed, tampered, expired, other session or other prospect; never says which), 403 `FORBIDDEN`, 404 `NOT_FOUND`, 409 `INVALID_STATUS_TRANSITION` / `SESSION_ENDED` / `SESSION_NOT_READY`, 502 `LIVEKIT_ERROR`, 503 `LIVEKIT_UNAVAILABLE` (no LiveKit env) / `SESSION_JOIN_UNAVAILABLE` (production without `SESSION_JOIN_SECRET`).
+
+### Join keys (DECISIONS #16)
+`mmj1.<base64url payload>.<HMAC-SHA256>`, payload `{ sid, role, sub, name, exp }`, signed with backend-only `SESSION_JOIN_SECRET` (not the credential or LiveKit key). Prospect keys last 4 h; human keys 30 min by default. Verified with `timingSafeEqual`. No DB column, so a key can't be revoked early; ending the session makes it useless (409). Bearer secret: keep it in memory or `sessionStorage`, send it only in JSON bodies, never log it.
+
+### LiveKit tokens and participants
+| Role | Identity | Can publish | Token TTL |
+|------|----------|-------------|-----------|
+| PROSPECT | `prospect-<prospectId>` | microphone, camera | 1 h |
+| HUMAN | `human-<teamMemberId>` | microphone, camera | 1 h |
+| AGENT | `agent-<sessionId>` (name "MetaMate", kind agent) | microphone, **screen_share**, screen_share_audio | 1 h |
+
+All tokens: one room, `roomJoin`, subscribe + data; never `roomAdmin`/`roomCreate`/`roomList`/`roomRecord`/`hidden`. Participant attributes `{ role, sessionId }` let the room UI tell participants apart. **The product view is the AGENT's `screen_share` track** (frontend: subscribe to `Track.Source.ScreenShare` from the `agent-` participant; Dev B's live-view iframe remains the labelled fallback). Rooms: empty timeout 15 min, departure timeout 2 min, max 8 participants.
+
+### Dev B boundary (backend-only, in `services/demoSessionService.ts`; never over HTTP)
+- `createAgentConnection(sessionId)` → `LiveKitConnection` for the AI agent (session must be READY / IN_PROGRESS / ESCALATING).
+- `createHumanInvitation(sessionId, teamMemberId, ttlSeconds?)` → `{ inviteUrl, expiresAt, teamMemberName }` for an invited expert (escalation accept / notification flow). `inviteUrl` = `<frontend>/join/<sessionId>#invite=<joinKey>`: the key is only in the `#fragment`; the `/join` page moves it into tab storage and strips it from the URL. Default lifetime 30 min. On join the backend re-checks signature, expiry, session and that the team member still exists. Send the link only to that person. (`issueHumanJoinKey` is the lower-level signer.) Local testing without escalation: `npm run dev:invite -w @metamate/backend -- <sessionId> [teamMemberId]` prints a link.
+- **Not yet wired (Dev B):** `POST /api/escalations/:id/accept` is unauthenticated and returns no join credentials; it should call `createHumanInvitation` (or return `AcceptEscalationResponse.join`) once it checks the accepting team member. No `onDemoSessionEnded` handler is registered yet, so ending a demo does not close a Hyperbrowser session.
+- `transitionDemoSessionStatus(sessionId, to, extra?)` → state-machine-checked, compare-and-set status change (409 if not allowed).
+- `completeDemoSession(sessionId)` / `failDemoSession(sessionId, reason)` → end from the backend, with room cleanup and end handlers.
+- `onDemoSessionEnded(handler)` → register cleanup (close the browser, disconnect the agent, generate analytics). Called once per session.
+- **Needs Dev B change:** `demoOrchestratorService.startDemo` writes `INITIALIZING` then `IN_PROGRESS` directly via `sessionHooks.setStatus`. Sessions are now already `READY` when created, so `READY → INITIALIZING` breaks the state machine. The prospect's **Start demo** button in the meeting calls `POST /:id/start` (`READY → IN_PROGRESS`), so `startDemo` must **not** write status: trigger it after `/start` succeeds (Batch 3 wiring) and only open the browser + join the room via `createAgentConnection`. Use `failDemoSession` on unrecoverable errors, and `onDemoSessionEnded` for cleanup in place of `endDemo`'s status write.
+
+**Frontend (Phase 2 Batch 2):** `/demo` (request) → `/demo/:id` (room). The join key is kept in `sessionStorage` for that tab only (cleared on end); LiveKit tokens are never stored. The room shows the agent's `screen_share` track in the main stage (`components/meeting/ProductScreen.tsx`) and a truthful waiting state until the agent joins. Status is polled every 5 s until the WebSocket exists.
+
 ## DTOs and what they deliberately hide
 
 | DTO | Mirrors table | Backend-only (never sent) | Derived by backend |
@@ -186,7 +219,7 @@ Types aren't checked at runtime. The backend validates request bodies with **zod
 | Dev B | `RequestEscalationRequest`, knowledge requests, and **all** AI-requested browser actions |
 
 ## Pending decisions
-1. **Join-key mechanism** (Dev A, session phase): a signed token (needs a `SESSION_SIGNING_SECRET` env var) or a hashed column (needs a migration).
+1. ~~Join-key mechanism~~: **decided**, signed grant (DECISIONS #16), see Demo sessions API.
 2. All **Proposed** rows above (Dev B sign-off).
 3. **`human:joined/left` producer.**
 4. **Escalation accept authorisation:** `escalations.join_key_hash` migration (planned for the Phase 3 kickoff).

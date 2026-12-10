@@ -14,6 +14,7 @@
     "db:migrate:prod": "node dist/storage/migrate.js",
     "db:seed": "tsx src/storage/seed.ts",
     "dev:session": "tsx src/storage/devCreateSession.ts",
+    "dev:invite": "tsx src/devInviteHuman.ts",
     "db:studio": "drizzle-kit studio",
     "test": "tsx --test \"test/unit/*.test.ts\"",
     "test:live": "tsx --test --test-concurrency=1 --test-timeout=300000 \"test/live/*.test.ts\""

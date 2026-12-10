@@ -10,6 +10,8 @@ import { productKnowledgeRoutes } from './routes/productKnowledgeRoutes.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import { healthRoutes } from './routes/healthRoutes.js';
 import { productRoutes } from './routes/productRoutes.js';
+import { demoSessionRoutes } from './routes/demoSessionRoutes.js';
+import { registerSessionLifecycleBridge } from './services/sessionLifecycleBridge.js';
 
 /**
  * Builds the Express app without starting a listener (see server.ts).
@@ -17,6 +19,9 @@ import { productRoutes } from './routes/productRoutes.js';
  */
 export function createApp(): express.Express {
   const app = express();
+
+  // Dev A's session service owns status; Dev B's agent cleanup runs when a demo ends.
+  registerSessionLifecycleBridge();
 
   app.disable('x-powered-by');
 
@@ -37,8 +42,7 @@ export function createApp(): express.Express {
   // 2. Routes (all under /api)
   app.use('/api', healthRoutes);
   app.use('/api/products', productRoutes);
-  // Feature routers are mounted here in phase kickoff commits, e.g.:
-  // app.use('/api/demo-sessions', demoSessionRoutes);
+  app.use('/api/demo-sessions', demoSessionRoutes);
 
   app.use('/api/products/:productId/knowledge', productKnowledgeRoutes);
   // Dev B: AI runtime, escalation and analytics routes
