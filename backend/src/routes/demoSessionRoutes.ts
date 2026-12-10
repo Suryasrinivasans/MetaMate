@@ -1,0 +1,83 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import type {
+  ApiSuccessResponse,
+  CreateDemoSessionRequest,
+  CreateDemoSessionResponse,
+  DemoSession,
+  JoinDemoSessionRequest,
+  JoinDemoSessionResponse,
+} from '@metamate/shared';
+import { validate } from '../middleware/validateRequest.js';
+import {
+  createDemoSession,
+  endDemoSession,
+  getDemoSession,
+  joinDemoSession,
+  startDemoSession,
+} from '../services/demoSessionService.js';
+
+/**
+ * Demo session API (Dev A). Join keys arrive in the JSON body only (never in URLs or logs).
+ * There is no request field for the participant role: it comes from the signed join key.
+ */
+export const demoSessionRoutes = Router();
+
+const optionalText = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .optional()
+    .transform((value) => (value ? value : undefined));
+
+const createSessionSchema = z.strictObject({
+  productId: z.uuid({ error: 'productId must be a valid UUID' }),
+  prospect: z.strictObject({
+    name: z.string().trim().min(1, 'is required').max(200),
+    email: z.string().trim().max(320).pipe(z.email({ error: 'must be a valid email address' })),
+    company: optionalText(200),
+    jobTitle: optionalText(200),
+  }),
+}) satisfies z.ZodType<CreateDemoSessionRequest>;
+
+const joinKeySchema = z.strictObject({
+  joinKey: z.string().min(1, 'is required').max(2048),
+}) satisfies z.ZodType<JoinDemoSessionRequest>;
+
+const sessionIdParamsSchema = z.object({ id: z.uuid({ error: 'Session id must be a valid UUID' }) });
+
+const ok = <T>(data: T, message?: string): ApiSuccessResponse<T> => (message ? { success: true, data, message } : { success: true, data });
+
+demoSessionRoutes.post('/', async (req, res) => {
+  const input = validate(createSessionSchema, req.body);
+  const body: ApiSuccessResponse<CreateDemoSessionResponse> = ok(await createDemoSession(input));
+  res.status(201).json(body);
+});
+
+demoSessionRoutes.get('/:id', async (req, res) => {
+  const { id } = validate(sessionIdParamsSchema, req.params);
+  const body: ApiSuccessResponse<DemoSession> = ok(await getDemoSession(id));
+  res.json(body);
+});
+
+demoSessionRoutes.post('/:id/join', async (req, res) => {
+  const { id } = validate(sessionIdParamsSchema, req.params);
+  const { joinKey } = validate(joinKeySchema, req.body);
+  const body: ApiSuccessResponse<JoinDemoSessionResponse> = ok(await joinDemoSession(id, joinKey));
+  res.set('Cache-Control', 'no-store').json(body);
+});
+
+demoSessionRoutes.post('/:id/start', async (req, res) => {
+  const { id } = validate(sessionIdParamsSchema, req.params);
+  const { joinKey } = validate(joinKeySchema, req.body);
+  const body: ApiSuccessResponse<DemoSession> = ok(await startDemoSession(id, joinKey));
+  res.json(body);
+});
+
+demoSessionRoutes.post('/:id/end', async (req, res) => {
+  const { id } = validate(sessionIdParamsSchema, req.params);
+  const { joinKey } = validate(joinKeySchema, req.body);
+  const body: ApiSuccessResponse<DemoSession> = ok(await endDemoSession(id, joinKey), 'Demo ended.');
+  res.json(body);
+});

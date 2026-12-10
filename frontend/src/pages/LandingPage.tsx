@@ -57,8 +57,11 @@ export default function LandingPage() {
         <Button variant="outline" onClick={() => void checkHealth()} disabled={loading}>
           Re-check connection
         </Button>
-        <Button asChild>
+        <Button asChild variant="outline">
           <Link to="/dashboard">Manage products</Link>
+        </Button>
+        <Button asChild>
+          <Link to="/demo">Start a demo</Link>
         </Button>
       </div>
     </main>

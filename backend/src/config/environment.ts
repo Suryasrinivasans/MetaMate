@@ -34,6 +34,12 @@ const allowedOriginsSchema = z
     return origins;
   });
 
+/** Treats an empty value (e.g. `LIVEKIT_URL=` in .env) as unset. */
+const optionalString = z
+  .string()
+  .optional()
+  .transform((value) => (value && value.trim() !== '' ? value.trim() : undefined));
+
 const environmentSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
@@ -58,6 +64,21 @@ const environmentSchema = z.object({
       return key;
     }),
 
+  // LiveKit (Dev A). Optional at startup; meeting endpoints return 503 until all three are set.
+  LIVEKIT_URL: optionalString.pipe(
+    z
+      .string()
+      .regex(/^(wss?|https?):\/\/[^\s]+$/, 'must be a wss:// (or https://) LiveKit server URL')
+      .optional(),
+  ),
+  LIVEKIT_API_KEY: optionalString,
+  LIVEKIT_API_SECRET: optionalString,
+  /**
+   * Signs demo-session join keys (HMAC-SHA256). Must be its own random value, never another key.
+   * Optional in development (an ephemeral per-process secret is used); required in production.
+   */
+  SESSION_JOIN_SECRET: optionalString.pipe(z.string().min(32, 'must be at least 32 characters').optional()),
+
   // Dev B provider variables. Optional at startup so the app boots without them; each
   // integration client throws a clear error when its credential is missing at use time.
   HYPERBROWSER_API_KEY: z.string().optional(),
@@ -72,10 +93,8 @@ const environmentSchema = z.object({
   GOOGLE_REFRESH_TOKEN: z.string().optional(),
   GOOGLE_REDIRECT_URI: z.string().optional(),
   GOOGLE_CALENDAR_ID: z.string().default('primary'),
-  // LiveKit (agent publishes screen/audio). Dev A's livekitClient uses the same variables.
-  LIVEKIT_URL: z.string().optional(),
-  LIVEKIT_API_KEY: z.string().optional(),
-  LIVEKIT_API_SECRET: z.string().optional(),
+  // LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET are declared once above and shared by
+  // Dev A's livekitClient (rooms, participant tokens) and Dev B's agent (screen + voice publishing).
   TTS_PROVIDER: z.enum(['kokoro', 'gemini']).default('kokoro'),
   TTS_FALLBACK_PROVIDER: z.enum(['kokoro', 'gemini', 'none']).default('gemini'),
   KOKORO_MODEL: z.string().default('onnx-community/Kokoro-82M-v1.0-ONNX'),
@@ -115,6 +134,10 @@ export const environment = {
     redirectUri: parsed.data.GOOGLE_REDIRECT_URI,
     calendarId: parsed.data.GOOGLE_CALENDAR_ID,
   },
+  /**
+   * Each field is undefined when unset; LiveKit is usable only when all three are set
+   * (see isLiveKitConfigured in integrations/livekitClient.ts). Never log the key or secret.
+   */
   livekit: {
     url: parsed.data.LIVEKIT_URL,
     apiKey: parsed.data.LIVEKIT_API_KEY,
@@ -134,4 +157,6 @@ export const environment = {
   allowedOrigins: parsed.data.FRONTEND_URL,
   /** null when not configured. Never log or serialise this value. */
   credentialEncryptionKey: parsed.data.CREDENTIALS_ENCRYPTION_KEY,
+  /** undefined when not configured. Never log or serialise this value. */
+  sessionJoinSecret: parsed.data.SESSION_JOIN_SECRET,
 } as const;

@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { CheckCircle2, Info } from 'lucide-react'
 import type { Product, UpdateProductRequest } from '@metamate/shared'
 import ErrorMessage from '@/components/ErrorMessage'
+import { Button } from '@/components/ui/button'
 import LoadingSpinner from '@/components/LoadingSpinner'
 import ProductForm from '@/components/products/ProductForm'
 import { CredentialStatusBadge, LearningStatusBadge } from '@/components/products/ProductStatusBadges'
@@ -84,8 +85,15 @@ export default function ProductDetailsPage() {
     <div className="mx-auto max-w-2xl space-y-6">
       <div>
         {backLink}
-        <h1 className="mt-2 text-2xl font-semibold tracking-tight">{product.name}</h1>
-        <p className="break-all text-sm text-muted-foreground">{product.url}</p>
+        <div className="mt-2 flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="text-2xl font-semibold tracking-tight">{product.name}</h1>
+            <p className="break-all text-sm text-muted-foreground">{product.url}</p>
+          </div>
+          <Button asChild>
+            <Link to={`/demo?productId=${encodeURIComponent(product.id)}`}>Start a demo</Link>
+          </Button>
+        </div>
       </div>
 
       {notice?.notice === 'created' && (
