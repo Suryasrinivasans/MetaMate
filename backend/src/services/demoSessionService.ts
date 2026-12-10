@@ -105,6 +105,28 @@ export async function transitionDemoSessionStatus(
   throw new AppError(409, 'CONFLICT', 'The demo session changed at the same time. Please try again.');
 }
 
+// ---------- Session start hooks (the AI agent runtime starts here) ----------
+
+type SessionStartHandler = (session: DemoSession) => Promise<void> | void;
+const startHandlers: SessionStartHandler[] = [];
+
+/**
+ * Called once per session, right after the prospect's Start Demo moved it READY -> IN_PROGRESS.
+ * Handlers run in the background (they may take a while, e.g. opening the cloud browser) and
+ * must handle their own failures (e.g. via failDemoSession). Not called for repeated /start.
+ */
+export function onDemoSessionStarted(handler: SessionStartHandler): void {
+  startHandlers.push(handler);
+}
+
+function runStartHandlers(session: DemoSession): void {
+  for (const handler of startHandlers) {
+    Promise.resolve()
+      .then(() => handler(session))
+      .catch((error: unknown) => logger.warn('Session start handler failed', { sessionId: session.id, error: errorMessage(error) }));
+  }
+}
+
 // ---------- Session end hooks (Dev B registers cleanup: browser, AI agent, analytics) ----------
 
 type SessionEndHandler = (session: DemoSession) => Promise<void> | void;
@@ -276,7 +298,9 @@ export async function startDemoSession(id: string, joinKey: string): Promise<Dem
   authorize(id, joinKey, ['PROSPECT', 'HUMAN']);
   const session = await requireSession(id);
   if (session.status === 'IN_PROGRESS' || session.status === 'ESCALATING') return toDemoSessionDto(session);
-  return transitionDemoSessionStatus(id, 'IN_PROGRESS', { startedAt: new Date() });
+  const started = await transitionDemoSessionStatus(id, 'IN_PROGRESS', { startedAt: new Date() });
+  runStartHandlers(started);
+  return started;
 }
 
 /**
