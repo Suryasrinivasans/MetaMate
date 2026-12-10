@@ -1,6 +1,22 @@
+import type { DemoAnalytics } from '../types/analytics.js';
+import type {
+  BrowserActionCompletedPayload,
+  BrowserErrorPayload,
+  BrowserNavigatingPayload,
+  BrowserReadyPayload,
+} from '../types/browser.js';
+import type { AgentStatus, ConversationMessage } from '../types/conversation.js';
+import type { DemoSession } from '../types/demoSession.js';
+import type {
+  EscalationAssignedPayload,
+  EscalationEventPayload,
+  HumanParticipantPayload,
+} from '../types/escalation.js';
+
 /**
- * Real-time application events sent over the session WebSocket.
+ * Real-time application events sent over the session WebSocket (one session per client).
  * Audio/video does NOT travel over this channel; LiveKit handles media.
+ * Producers are listed in docs/API_CONTRACTS.md.
  */
 export const WS_EVENTS = {
   SESSION_INITIALIZING: 'session:initializing',
@@ -25,11 +41,66 @@ export const WS_EVENTS = {
   ESCALATION_ACCEPTED: 'escalation:accepted',
   ESCALATION_RESOLVED: 'escalation:resolved',
 
+  HUMAN_JOINED: 'human:joined',
+  HUMAN_LEFT: 'human:left',
+
   ANALYTICS_GENERATING: 'analytics:generating',
   ANALYTICS_READY: 'analytics:ready',
 } as const;
 
 export type WebSocketEventType = (typeof WS_EVENTS)[keyof typeof WS_EVENTS];
+
+/** session:* lifecycle events carry the session after the change. */
+export interface SessionLifecyclePayload {
+  session: DemoSession;
+}
+
+/** session:error. `message` is user-safe. */
+export interface SessionErrorPayload {
+  code: string;
+  message: string;
+}
+
+/** agent:thinking / agent:speaking / agent:idle */
+export interface AgentStatusPayload {
+  status: AgentStatus;
+}
+
+/** analytics:ready */
+export interface AnalyticsReadyPayload {
+  analytics: DemoAnalytics;
+}
+
+/** Payload type for each event. Adding an event = add it to WS_EVENTS and here. */
+export interface WebSocketEventPayloads {
+  'session:initializing': SessionLifecyclePayload;
+  'session:ready': SessionLifecyclePayload;
+  'session:started': SessionLifecyclePayload;
+  'session:ended': SessionLifecyclePayload;
+  'session:error': SessionErrorPayload;
+
+  'agent:thinking': AgentStatusPayload;
+  'agent:speaking': AgentStatusPayload;
+  'agent:idle': AgentStatusPayload;
+
+  'browser:ready': BrowserReadyPayload;
+  'browser:navigating': BrowserNavigatingPayload;
+  'browser:action-completed': BrowserActionCompletedPayload;
+  'browser:error': BrowserErrorPayload;
+
+  'conversation:message': ConversationMessage;
+
+  'escalation:requested': EscalationEventPayload;
+  'escalation:assigned': EscalationAssignedPayload;
+  'escalation:accepted': EscalationEventPayload;
+  'escalation:resolved': EscalationEventPayload;
+
+  'human:joined': HumanParticipantPayload;
+  'human:left': HumanParticipantPayload;
+
+  'analytics:generating': Record<string, never>;
+  'analytics:ready': AnalyticsReadyPayload;
+}
 
 /** Envelope for every WebSocket event. Payload shape depends on the event type. */
 export interface WebSocketEvent<TPayload = unknown> {
@@ -39,3 +110,17 @@ export interface WebSocketEvent<TPayload = unknown> {
   timestamp: string;
   payload: TPayload;
 }
+
+/** Envelope with the payload typed for one specific event type. */
+export interface TypedWebSocketEvent<TType extends WebSocketEventType> extends WebSocketEvent<
+  WebSocketEventPayloads[TType]
+> {
+  type: TType;
+}
+
+/**
+ * Discriminated union of every event. `switch (event.type)` narrows `event.payload`.
+ */
+export type SessionWebSocketEvent = {
+  [TType in WebSocketEventType]: TypedWebSocketEvent<TType>;
+}[WebSocketEventType];

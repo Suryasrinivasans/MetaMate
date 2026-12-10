@@ -1,8 +1,10 @@
 import { createServer } from 'node:http';
 import { environment } from './config/environment.js';
 import { createApp } from './app.js';
-import { closeDatabase } from './storage/database.js';
+import { closeDatabase, isDatabaseReachable } from './storage/database.js';
 import { logger } from './utils/logger.js';
+
+const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 const app = createApp();
 
@@ -10,28 +12,84 @@ const app = createApp();
 // can be attached to it later on the same port.
 const server = createServer(app);
 
+server.on('error', (error: NodeJS.ErrnoException) => {
+  logger.error('HTTP server error', {
+    code: error.code,
+    port: environment.port,
+    error: error.code === 'EADDRINUSE' ? `Port ${environment.port} is already in use` : error.message,
+  });
+  void shutdown('server-error', 1);
+});
+
+// No host argument: listens on all interfaces, which hosted platforms (Render) require.
 server.listen(environment.port, () => {
   logger.info('MetaMate backend listening', {
     port: environment.port,
     environment: environment.nodeEnv,
     allowedOrigins: environment.allowedOrigins,
   });
+
+  // Report DB status at startup without blocking it: /api/ready returns 503 until the DB is reachable.
+  void isDatabaseReachable().then((reachable) => {
+    if (reachable) logger.info('Database connected');
+    else logger.warn('Database not reachable at startup; /api/ready will return 503 until it is');
+  });
 });
 
-function shutdown(signal: string): void {
-  logger.info('Shutting down', { signal });
-  server.close(() => {
-    closeDatabase()
-      .catch((error: unknown) =>
-        logger.error('Error closing database pool', {
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      )
-      .finally(() => process.exit(0));
+let shuttingDown = false;
+
+/**
+ * Graceful shutdown: stop accepting connections, let in-flight requests finish
+ * (bounded by SHUTDOWN_TIMEOUT_MS), release DB connections, then exit.
+ * Runs at most once, however many signals arrive.
+ */
+async function shutdown(reason: string, exitCode = 0): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info('Shutting down', { reason });
+
+  const forceExit = setTimeout(() => {
+    logger.error('Shutdown timed out; forcing exit', { timeoutMs: SHUTDOWN_TIMEOUT_MS });
+    server.closeAllConnections();
+    process.exit(1);
+  }, SHUTDOWN_TIMEOUT_MS);
+  forceExit.unref();
+
+  await new Promise<void>((resolve) => {
+    if (!server.listening) {
+      resolve();
+      return;
+    }
+    server.close(() => resolve());
+    // Close keep-alive sockets that are not serving a request right now.
+    server.closeIdleConnections();
   });
-  // Force exit if connections do not close in time.
-  setTimeout(() => process.exit(1), 10_000).unref();
+  logger.info('HTTP server closed');
+
+  try {
+    await closeDatabase();
+    logger.info('Database connections closed');
+  } catch (error) {
+    logger.error('Error closing database pool', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    exitCode = 1;
+  }
+
+  clearTimeout(forceExit);
+  process.exit(exitCode);
 }
 
-process.on('SIGINT', () => shutdown('SIGINT'));
-process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+
+process.on('unhandledRejection', (reason) => {
+  logger.error('Unhandled promise rejection', {
+    error: reason instanceof Error ? reason.message : String(reason),
+  });
+});
+
+process.on('uncaughtException', (error) => {
+  logger.error('Uncaught exception', { error: error.message });
+  void shutdown('uncaughtException', 1);
+});

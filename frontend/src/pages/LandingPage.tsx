@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { Link } from 'react-router'
 import type { HealthStatus } from '@metamate/shared'
 import { Button } from '@/components/ui/button'
 import { getHealth } from '@/services/apiClient'
@@ -52,9 +53,14 @@ export default function LandingPage() {
         {!loading && error && <p className="text-destructive">{error}</p>}
       </section>
 
-      <Button variant="outline" onClick={() => void checkHealth()} disabled={loading}>
-        Re-check connection
-      </Button>
+      <div className="flex gap-2">
+        <Button variant="outline" onClick={() => void checkHealth()} disabled={loading}>
+          Re-check connection
+        </Button>
+        <Button asChild>
+          <Link to="/dashboard">Manage products</Link>
+        </Button>
+      </div>
     </main>
   )
 }

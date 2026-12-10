@@ -18,7 +18,8 @@ MetaMate is an AI product-demo agent. It runs a live LiveKit call, drives the re
 - TypeScript everywhere, explicit types, no unnecessary `any`, async/await.
 - Backend is ESM with `module: nodenext`, so relative imports need a `.js` extension.
 - Frontend uses `erasableSyntaxOnly`: no enums and no constructor parameter properties.
-- API responses use `{ success, data, message? }` or `{ success: false, error: { code, message } }`. Throw `AppError` for expected errors.
+- API responses use `{ success, data, message? }` or `{ success: false, error: { code, message } }`. Throw `AppError(status, code, message)` from `middleware/errorHandler.ts` for expected errors; its message reaches the client, so keep it safe. Express 5 forwards async errors automatically, so no try/catch wrappers are needed in routes.
+- Provider credentials are validated inside their own integration module, not in `config/environment.ts`, so a missing provider key never blocks startup.
 - Use the `logger`, never log secrets, tokens or browser connection URLs.
 - Verify SDK methods against installed versions; do not invent APIs.
 - Never fake success for an unimplemented integration. Label fallbacks clearly.
