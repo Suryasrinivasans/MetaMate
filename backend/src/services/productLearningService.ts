@@ -4,7 +4,7 @@ import { geminiJson } from '../integrations/aiProviderClient.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { PAGE_LEARNING_SYSTEM, PRODUCT_OVERVIEW_SYSTEM } from '../prompts/prompts.js';
 import { getProductById, listKnowledge, replaceLearnedKnowledge, setLearningStatus } from '../storage/productKnowledgeStore.js';
-import { decryptSecret } from '../utils/credentialCrypto.js';
+import { decryptProductPassword } from './credentialAccess.js';
 import { logger } from '../utils/logger.js';
 import {
   buildAllowedHosts,
@@ -64,7 +64,7 @@ export async function learnProduct(productId: string, options: { force?: boolean
     await navigate(browserKey, product.url);
 
     if (product.testUsername && product.testPasswordEncrypted) {
-      const ok = await login(browserKey, product.testUsername, decryptSecret(product.testPasswordEncrypted));
+      const ok = await login(browserKey, product.testUsername, decryptProductPassword(product.id, product.testPasswordEncrypted));
       logger.info('Learning login attempt', { productId, loggedIn: ok });
     }
 

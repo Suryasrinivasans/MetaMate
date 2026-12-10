@@ -5,6 +5,7 @@ export type ProductLearningStatus = (typeof PRODUCT_LEARNING_STATUSES)[number];
  * Public product model returned to the frontend.
  * Test login credentials are intentionally NOT part of this type;
  * they stay backend-only. `hasTestCredentials` tells the UI whether they are set.
+ * Backend-only DB fields: normalized_url, test_username, test_password_encrypted.
  */
 export interface Product {
   id: string;
@@ -22,6 +23,37 @@ export interface Product {
   createdAt: string;
   updatedAt: string;
 }
+
+/**
+ * POST /api/products. Credentials are write-only: accepted here, encrypted by the
+ * backend, never returned.
+ */
+export interface CreateProductRequest {
+  name: string;
+  /** http(s) URL; normalised server-side to detect an existing product. */
+  url: string;
+  description?: string;
+  allowedDomains?: string[];
+  demoInstructions?: string;
+  testUsername?: string;
+  testPassword?: string;
+}
+
+/**
+ * Result of POST /api/products. If the normalised URL already exists, the existing
+ * product (and its knowledge) is returned with `reusedExisting: true` (HTTP 200)
+ * instead of creating a duplicate (HTTP 201).
+ */
+export interface CreateProductResponse {
+  product: Product;
+  reusedExisting: boolean;
+}
+
+/**
+ * PATCH /api/products/:id. All fields optional. The URL is immutable (a different URL is
+ * a different product). Sending testUsername/testPassword replaces the stored credentials.
+ */
+export type UpdateProductRequest = Partial<Omit<CreateProductRequest, 'url'>>;
 
 export const KNOWLEDGE_KINDS = ['FEATURE', 'WORKFLOW', 'PAGE', 'FAQ', 'NOTE'] as const;
 export type KnowledgeKind = (typeof KNOWLEDGE_KINDS)[number];

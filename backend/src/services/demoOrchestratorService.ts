@@ -4,7 +4,7 @@ import { groqJson } from '../integrations/aiProviderClient.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { BROWSER_PLANNER_SYSTEM } from '../prompts/prompts.js';
 import { getSessionContext } from '../storage/conversationStore.js';
-import { decryptSecret } from '../utils/credentialCrypto.js';
+import { decryptProductPassword } from './credentialAccess.js';
 import { logger } from '../utils/logger.js';
 import {
   buildAllowedHosts,
@@ -56,7 +56,7 @@ export async function startDemo(sessionId: string): Promise<{ liveUrl: string | 
     const { liveUrl } = await openBrowser(sessionId, buildAllowedHosts(product.url, product.allowedDomains));
     await navigate(sessionId, product.url);
     if (product.testUsername && product.testPasswordEncrypted) {
-      const ok = await login(sessionId, product.testUsername, decryptSecret(product.testPasswordEncrypted));
+      const ok = await login(sessionId, product.testUsername, decryptProductPassword(product.id, product.testPasswordEncrypted));
       await emitSessionEvent(sessionId, WS_EVENTS.BROWSER_ACTION_COMPLETED, { action: 'login', success: ok });
     }
     await emitSessionEvent(sessionId, WS_EVENTS.BROWSER_READY);

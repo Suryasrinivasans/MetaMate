@@ -2,17 +2,61 @@ import 'dotenv/config';
 import { z } from 'zod';
 
 /**
- * Validates environment variables once at startup so misconfiguration fails fast
+ * Validates core environment variables once at startup so misconfiguration fails fast
  * with a readable message instead of a crash deep inside a request.
- * Add provider variables here as each integration is implemented.
+ *
+ * Only variables the core server needs are validated here. Provider credentials
+ * (LiveKit, Hyperbrowser, AI, calendar, notifications) are validated by their own
+ * integration module when it initialises, so a missing provider key never blocks startup.
  */
+
+/** Parses a comma-separated list of origins, e.g. "http://localhost:5173,https://metamate.vercel.app". */
+const allowedOriginsSchema = z
+  .string()
+  .min(1, 'must list at least one origin')
+  .transform((value, ctx) => {
+    const origins: string[] = [];
+    for (const raw of value.split(',').map((entry) => entry.trim()).filter(Boolean)) {
+      let url: URL;
+      try {
+        url = new URL(raw);
+      } catch {
+        ctx.addIssue({ code: 'custom', message: `"${raw}" is not a valid URL` });
+        continue;
+      }
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+        ctx.addIssue({ code: 'custom', message: `"${raw}" must use http or https` });
+        continue;
+      }
+      // CORS matches the exact origin, so drop any path or trailing slash.
+      origins.push(url.origin);
+    }
+    return origins;
+  });
+
 const environmentSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  PORT: z.coerce.number().int().positive().default(4000),
-  FRONTEND_URL: z.string().min(1).default('http://localhost:5173'),
+  PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+  FRONTEND_URL: allowedOriginsSchema.default(['http://localhost:5173']),
   DATABASE_URL: z
     .string({ error: 'is required (see backend/.env.example)' })
     .regex(/^postgres(ql)?:\/\//, 'must be a postgres:// or postgresql:// connection string'),
+  /**
+   * Optional: base64-encoded 32-byte key for encrypting product test passwords.
+   * When unset, requests that include credentials are rejected (never stored in plaintext).
+   */
+  CREDENTIALS_ENCRYPTION_KEY: z
+    .string()
+    .optional()
+    .transform((value, ctx) => {
+      if (!value) return null;
+      const key = Buffer.from(value, 'base64');
+      if (key.length !== 32) {
+        ctx.addIssue({ code: 'custom', message: 'must be a base64-encoded 32-byte key (see backend/.env.example)' });
+        return z.NEVER;
+      }
+      return key;
+    }),
 
   // Dev B provider variables. Optional at startup so the app boots without them; each
   // integration client throws a clear error when its credential is missing at use time.
@@ -28,13 +72,12 @@ const environmentSchema = z.object({
   GOOGLE_REFRESH_TOKEN: z.string().optional(),
   GOOGLE_REDIRECT_URI: z.string().optional(),
   GOOGLE_CALENDAR_ID: z.string().default('primary'),
-  /** 32-byte key (64 hex chars or base64) used to encrypt product test passwords. */
-  CREDENTIALS_ENCRYPTION_KEY: z.string().optional(),
 });
 
 const parsed = environmentSchema.safeParse(process.env);
 
 if (!parsed.success) {
+  // Issue messages describe the problem only; they never echo secret values.
   const problems = parsed.error.issues
     .map((issue) => `  - ${issue.path.join('.')}: ${issue.message}`)
     .join('\n');
@@ -44,6 +87,7 @@ if (!parsed.success) {
 
 export const environment = {
   nodeEnv: parsed.data.NODE_ENV,
+  isProduction: parsed.data.NODE_ENV === 'production',
   port: parsed.data.PORT,
   databaseUrl: parsed.data.DATABASE_URL,
   hyperbrowserApiKey: parsed.data.HYPERBROWSER_API_KEY,
@@ -60,8 +104,7 @@ export const environment = {
     redirectUri: parsed.data.GOOGLE_REDIRECT_URI,
     calendarId: parsed.data.GOOGLE_CALENDAR_ID,
   },
-  credentialsEncryptionKey: parsed.data.CREDENTIALS_ENCRYPTION_KEY,
-  allowedOrigins: parsed.data.FRONTEND_URL.split(',')
-    .map((origin) => origin.trim())
-    .filter(Boolean),
+  allowedOrigins: parsed.data.FRONTEND_URL,
+  /** null when not configured. Never log or serialise this value. */
+  credentialEncryptionKey: parsed.data.CREDENTIALS_ENCRYPTION_KEY,
 } as const;
