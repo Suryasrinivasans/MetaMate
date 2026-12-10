@@ -3,6 +3,10 @@ import express from 'express';
 import type { ApiSuccessResponse, HealthStatus } from '@metamate/shared';
 import { environment } from './config/environment.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+// Dev B routers
+import { analyticsRoutes } from './routes/analyticsRoutes.js';
+import { demoRuntimeRoutes } from './routes/demoRuntimeRoutes.js';
+import { escalationRoutes } from './routes/escalationRoutes.js';
 import { isDatabaseReachable } from './storage/database.js';
 
 export function createApp(): express.Express {
@@ -29,6 +33,10 @@ export function createApp(): express.Express {
 
   // Feature routers are mounted here, e.g.:
   // app.use('/api/demo-sessions', demoSessionRoutes);
+
+  app.use('/api', demoRuntimeRoutes);
+  app.use('/api', escalationRoutes);
+  app.use('/api', analyticsRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
