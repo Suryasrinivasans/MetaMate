@@ -39,7 +39,9 @@ describe('live voice + LiveKit publication', { skip: !(LIVE_READY && LIVEKIT_REA
     });
 
     it('a second participant receives the product screen as a video track', async () => {
-      await new Promise((r) => setTimeout(r, 6000));
+      // Static pages only produce periodic frames; wait up to 20 s for a few to arrive.
+      const deadline = Date.now() + 20_000;
+      while (seen.video < 3 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 500));
       assert.ok(seen.video >= 3, `video frames received: ${seen.video}`);
     });
 
