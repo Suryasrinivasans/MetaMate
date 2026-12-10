@@ -30,4 +30,12 @@ npm run dev                       # shared (watch) + backend :4000 + frontend :5
 
 Open http://localhost:5173. The page should report **Connected** and **Database up**.
 
+### Local voice (Kokoro) before a demo
+The agent's voice is synthesized locally, so the backend must run on the demo machine (about 400 MB RAM, CPU only, no GPU).
+```bash
+npm run kokoro:setup -w @metamate/backend   # once: repairs install gaps, downloads ~92 MB, warms the model
+npm run dev                                  # then check http://localhost:4000/api/tts/status -> kokoro.state "ready"
+```
+After the first download it works offline. Providers and benchmarks: [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md). Third-party AI and licenses: [docs/AI_DISCLOSURE.md](docs/AI_DISCLOSURE.md).
+
 See [docs/DEVELOPMENT_SETUP.md](docs/DEVELOPMENT_SETUP.md) and [docs/DATABASE.md](docs/DATABASE.md) for details.

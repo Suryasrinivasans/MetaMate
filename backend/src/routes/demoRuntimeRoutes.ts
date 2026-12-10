@@ -5,6 +5,8 @@ import { AppError } from '../middleware/errorHandler.js';
 import { transcribeAudio } from '../services/conversationService.js';
 import { endDemo, handleHumanUtterance, handleProspectText, startDemo } from '../services/demoOrchestratorService.js';
 import { learnProduct } from '../services/productLearningService.js';
+import { getKokoroStatus } from '../integrations/kokoroClient.js';
+import { getTtsUsage } from '../integrations/ttsClient.js';
 import { getScreenShare } from '../services/screenShareService.js';
 
 /**
@@ -21,6 +23,11 @@ function id(value: unknown, label: string): string {
 }
 const ok = <T>(data: T): ApiSuccessResponse<T> => ({ success: true, data });
 const PREFIXES = ['/demo-sessions/:sessionId/runtime', '/sessions/:sessionId/runtime'];
+
+/** Voice readiness: confirm state === 'ready' before starting a demo. Counters only, no secrets. */
+demoRuntimeRoutes.get('/tts/status', (_req, res) => {
+  res.json(ok({ kokoro: getKokoroStatus(), usage: getTtsUsage() }));
+});
 
 demoRuntimeRoutes.post('/products/:productId/learn', async (req, res) => {
   const force = z.object({ force: z.boolean().optional() }).safeParse(req.body ?? {});

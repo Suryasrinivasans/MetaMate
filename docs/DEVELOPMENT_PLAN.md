@@ -265,9 +265,10 @@ Secrets go only in your local `backend/.env` and the Render/Vercel dashboards. N
 | Suite | Result |
 |---|---|
 | `npm run typecheck` | clean |
-| `npm test -w @metamate/backend` (unit, OpenAI mocked) | 40 / 40 pass |
+| `npm test -w @metamate/backend` (unit, TTS mocked) | 40 / 40 pass |
 | Live journey (real Hyperbrowser, Groq, Gemini, Postgres; mocked TTS) | 6 / 6 pass |
-| Live voice + LiveKit (real LiveKit, Groq STT on fixture; mocked TTS) | 3 / 3 pass; process exits by itself |
-| Real TTS -> STT (Gemini / OpenAI) | opt-in, **not run in this pass**; one OpenAI smoke request returned 429 (billing/quota) |
+| Live voice + LiveKit (real LiveKit, Groq STT on fixture, **real local Kokoro**) | 3 / 3 pass; viewer received audible agent audio |
+| Local Kokoro suite (`test:kokoro`) | 3 / 3 pass |
+| Gemini TTS -> STT | opt-in (`RUN_GEMINI_LIVE_TESTS`), not run in this pass |
 
 Deviations from the PDFs recorded here: agent is a visible LiveKit participant publishing a native screen track and a voice track; handoff includes a briefing, quiet period and "MetaMate, continue" resume; extra escalation triggers (low confidence, deal size, frustration, repeated question); `agent:audio-failed` event added to the shared WebSocket contract.

@@ -6,18 +6,20 @@
 | Product learning, screenshots, analytics | Gemini (`GEMINI_MODEL`, fallback `GEMINI_FALLBACK_MODEL`) | `aiProviderClient` | `v1beta` API; free-tier 429s fall back to the lite model. |
 | Conversation, intent, planner | Groq (`GROQ_CHAT_MODEL`, `openai/gpt-oss-20b`) | `aiProviderClient`, `conversationService` | JSON mode, `reasoning_effort: low`, retried on invalid JSON. |
 | Speech-to-text | Groq Whisper (`GROQ_STT_MODEL`) | `aiProviderClient.groqTranscribe`, `voiceService` | Energy VAD segments utterances; verified with TTS->STT round trip. |
-| **Text-to-speech** | **OpenAI `gpt-4o-mini-tts`, voice `alloy`, PCM 24 kHz s16le** (primary), **Gemini TTS** (fallback) | `ttsClient`, `voiceService` | See below. |
+| **Text-to-speech** | **Local Kokoro-82M** (`kokoro-js`, ONNX q8, CPU, voice `af_heart`, 24 kHz) primary; **Gemini TTS** optional fallback | `kokoroClient`, `ttsClient`, `voiceService` | Runs inside the backend process. No cloud TTS key needed. See below. |
 | Room audio/video | LiveKit Cloud via `@livekit/rtc-node` | `livekitAgentClient`, `livekitScreenPublisher`, `voiceService` | Native screen track (CDP screencast -> jpeg-js -> `VideoSource`) and agent voice track. |
 | Calendar | Google Calendar OAuth | `calendarClient`, `teamAvailabilityService` | Free/busy, event creation with invites. |
 
-## TTS design
-- Selected by env: `TTS_PROVIDER` (primary) and `TTS_FALLBACK_PROVIDER` (`openai|gemini|none`). Both return 16-bit mono PCM, so the LiveKit pipeline is unchanged; `voiceService` resamples if a provider is not 24 kHz.
-- **Development:** `TTS_PROVIDER=gemini`, `TTS_FALLBACK_PROVIDER=none` (saves OpenAI credits). **Final rehearsal and jury demo:** `TTS_PROVIDER=openai`, `TTS_FALLBACK_PROVIDER=gemini`. OpenAI = `gpt-4o-mini-tts`, voice `alloy`, `response_format=pcm` (24 kHz s16le), plain `fetch`, no SDK.
-- Bounded: per-provider timeout (OpenAI 15 s, Gemini 20 s), at most one retry and only for 429/5xx/timeout; a failing provider enters a **cooldown** (60 s quota/5xx, 5 min auth/billing) so it is not called on every sentence. Speech input is capped at 400 chars; prompts ask for replies under ~40 words.
-- Identical replies are served from a **bounded per-session cache** (20 entries). `getTtsUsage()` exposes counters only (`openaiRequests`, `openaiFailures`, `geminiRequests`, `cacheHits`); keys, prompts and response bodies are never logged.
-- If every provider fails the **text reply is still delivered** and `agent:audio-failed` (`{ message, providers }`, additive shared contract) is published and persisted. `getSpeechStats(sessionId)` counts voiced vs failed replies; a silent reply is never reported as success.
-- **Automated tests never call OpenAI.** Inside `node --test` the OpenAI client refuses to run unless `RUN_OPENAI_LIVE_TESTS=true`. Real-provider checks are opt-in (`RUN_GEMINI_LIVE_TESTS=true`, `RUN_OPENAI_LIVE_TESTS=true`).
-- **Known limitations:** `gpt-4o-mini-tts` is deprecated, shutdown scheduled **2027-01-06** (intentional short-term choice; migrate after the hackathon). Gemini free-tier TTS returns 429 under load. **OpenAI smoke test (one request) returned HTTP 429**: the key authenticates against the API but billing/quota is not usable yet; check credits at platform.openai.com before relying on it. Until then the fallback is Gemini.
+## TTS design (local Kokoro)
+- **Decision:** TTS runs locally in the backend process (`kokoro-js` 1.2.1, Apache-2.0; model `onnx-community/Kokoro-82M-v1.0-ONNX`, Apache-2.0). No paid or quota-limited TTS API in the default path. OpenAI TTS was removed entirely (code, env, tests).
+- **Env:** `TTS_PROVIDER=kokoro`, `TTS_FALLBACK_PROVIDER=gemini|none`, `KOKORO_MODEL`, `KOKORO_DEVICE=cpu`, `KOKORO_DTYPE=q8`, `KOKORO_VOICE=af_heart`.
+- **Lifecycle:** the model loads once (`warmupKokoro`, started at server boot and awaited, up to 120 s, by `startDemo`) and is reused. Synthesis is serialized through a bounded queue (8). `GET /api/tts/status` reports `state` (idle|loading|ready|failed), init time, request counts. After the first download it works fully offline (verified with a dead proxy and `HF_HUB_OFFLINE=1`).
+- **Audio path:** Float32 24 kHz -> Int16 (scaled only if peak > 0.98, no clipping) -> sentence-by-sentence into the existing LiveKit agent `AudioSource`; sentence N+1 is synthesized while N plays. A new prospect utterance bumps the epoch, so stale sentences are dropped.
+- **Failure handling:** per-provider timeout (Kokoro 30 s, Gemini 20 s); a failed provider enters a cooldown (60 s quota/429, 5 min otherwise) so rate-limited providers are not hammered; empty audio counts as failure. If every provider fails, the text reply is still delivered and `agent:audio-failed` (`{ message, providers }`) is published; success is never reported for silent output. Replies are capped at 400 chars and cached per session (20 entries).
+- **Benchmark (12-core win32-x64, CPU only):** q8 model download **92 MB** (plus tokenizer/voice files, <1 MB); cold init including download 126 s once; warm init **3.7-4.1 s**; warm synthesis **2.3-5.4 s per sentence for 2.1-4.2 s of audio (about 1-1.5x real time)**; RSS 267 MB after init, about 370 MB after synthesis. **The <2 s warm-latency target is NOT met on CPU.** Mitigations: sentence pipelining (first audio after the first sentence only), short replies (about 40 words), cache. fp32 (192 MB) was not adopted.
+- **Setup (once per machine, before the demo):** `npm install`, then `npm run kokoro:setup -w @metamate/backend`. It repairs two npm install gaps (missing `onnxruntime-common`, blocked native-binary install script), downloads the model and times two utterances. If `npm install` fails on `kokoro-js`, use `npm install kokoro-js@1.2.1 -w @metamate/backend --install-strategy=nested`. Model cache lives under `node_modules` (git-ignored) and is lost if `node_modules` is deleted.
+- **Fallback:** Gemini TTS (`TTS_FALLBACK_PROVIDER=gemini`, free tier returns 429 under load). Piper was the planned alternative if `kokoro-js` had failed; not needed.
+- **Tunnel:** the backend is meant to run locally for the demo. Exposing it to a remote frontend needs a tunnel (e.g. ngrok or cloudflared) configured by the operator; nothing creates one automatically. Credentials stay in `backend/.env`.
 
 ## Screen share
 Native LiveKit track is primary; the Hyperbrowser live-view URL is a labelled fallback (`ScreenShareInfo.mode`), never stored.
@@ -26,9 +28,10 @@ Native LiveKit track is primary; the Hyperbrowser live-view URL is a labelled fa
 `endDemo` is idempotent: stops voice, stops the CDP screencast, disconnects the agent from the room, closes the browser and Hyperbrowser session. The LiveKit native runtime keeps a Node process alive until `dispose()` is called, so live tests call `dispose()` in teardown instead of relying on forced exit; the long-running server intentionally keeps it.
 
 ## Tests (what each suite really proves)
-- `npm test -w @metamate/backend`: 40 unit tests, no network. OpenAI is mocked (injected fetch/synthesizers).
+- `npm test -w @metamate/backend`: 40 unit tests, no network. TTS providers are mocked (injected synthesizers).
 - `npm run test:live -w @metamate/backend`: sequential (Hyperbrowser allows one session), real Hyperbrowser, Groq, Gemini and LiveKit, synthetic data only.
   - **Journey suite:** real providers for conversation/navigation/escalation; TTS is a **mocked fixture** (does not spend quota).
-  - **Voice suite:** real LiveKit publication (video + agent audio), real Groq STT on a **prerecorded PCM fixture** (`test/fixtures`), agent voice from a **mocked tone fixture**. It proves the LiveKit audio path and fails if no new agent audio frames arrive after the question or if a speech failure is recorded. **It does not validate the real OpenAI-to-LiveKit pipeline.**
-  - **`ttsProviders` suite:** real TTS -> real STT, opt-in only (flags above).
+  - **Voice suite:** real LiveKit publication, real Groq STT on a **prerecorded PCM fixture**, and **real local Kokoro** speech. A viewer participant must receive audible (non-silent) agent frames after the question; the test fails if agent audio is missing, a speech failure is recorded, or Gemini TTS was used.
+  - **Kokoro suite** (`npm run test:kokoro -w @metamate/backend`): real local model; non-silent 24 kHz audio, model reuse, serialized requests.
+  - **`ttsProviders` suite:** Gemini TTS -> Groq STT, opt-in only (`RUN_GEMINI_LIVE_TESTS=true`).
 - Live tests read `TEST_ATTENDEE_EMAIL`; no addresses are hardcoded. Teardown waits for the analytics row before deleting session data and calls `dispose()` so the Node process exits by itself (verified: no forced exit needed).

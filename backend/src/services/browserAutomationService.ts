@@ -76,6 +76,7 @@ const IDLE_MS = Number(process.env.AGENT_IDLE_TIMEOUT_MINUTES ?? 15) * 60_000;
 /** In-page script (string, because the backend tsconfig has no DOM lib). Runs in the product page. */
 const OBSERVE_SCRIPT = `(() => {
   const nodes = Array.from(document.querySelectorAll('a[href], button, input, select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="link"]'));
+  document.querySelectorAll("[data-mm-idx]").forEach((n) => n.removeAttribute("data-mm-idx")); // stale tags from earlier observations can match first
   const result = [];
   for (const el of nodes) {
     const rect = el.getBoundingClientRect();

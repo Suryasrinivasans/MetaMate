@@ -1,6 +1,6 @@
 import { AudioFrame, AudioStream, type RemoteAudioTrack, type RemoteParticipant } from '@livekit/rtc-node';
 import { groqTranscribe } from '../integrations/aiProviderClient.js';
-import { SpeechUnavailableError, clearSpeechCache, synthesizeSpeechCached } from '../integrations/ttsClient.js';
+import { SpeechUnavailableError, clearSpeechCache, splitSentences, synthesizeSpeechCached } from '../integrations/ttsClient.js';
 import {
   AGENT_SAMPLE_RATE,
   connectAgent,
@@ -125,14 +125,28 @@ function enqueueSpeech(sessionId: string, text: string): Promise<void> {
   if (!voice || voice.stopped) return Promise.resolve();
   const epoch = voice.epoch;
   voice.queue = voice.queue.then(async () => {
-    if (voice.stopped || voice.epoch !== epoch) return; // interrupted while waiting
+    const alive = (): boolean => !voice.stopped && voice.epoch === epoch;
+    if (!alive()) return; // interrupted while waiting
     try {
-      const speech = await synthesizeSpeechCached(sessionId, text);
-      stats(sessionId).spoken++;
-      if (voice.stopped || voice.epoch !== epoch) return;
-      voice.speaking = true;
-      await emitAgentStatus(sessionId, 'SPEAKING');
-      await playPcm(voice, speech.pcm, speech.sampleRate, epoch);
+      // Sentence pipelining: sentence N+1 is synthesized while sentence N plays, so speech starts after
+      // the FIRST sentence is ready. Synthesis itself is serialized by the provider queue.
+      const parts = splitSentences(text);
+      let next = synthesizeSpeechCached(sessionId, parts[0] ?? text);
+      let spokeAny = false;
+      for (let i = 0; i < parts.length; i++) {
+        const speech = await next;
+        next = i + 1 < parts.length ? synthesizeSpeechCached(sessionId, parts[i + 1]!) : Promise.resolve(speech);
+        next.catch(() => undefined); // surfaced when awaited; avoid an unhandled rejection if we stop early
+        if (!alive()) return;
+        if (!voice.speaking) {
+          voice.speaking = true;
+          await emitAgentStatus(sessionId, 'SPEAKING');
+        }
+        await playPcm(voice, speech.pcm, speech.sampleRate, epoch);
+        spokeAny = true;
+        stats(sessionId).spoken++;
+      }
+      if (!spokeAny) throw new SpeechUnavailableError([]);
     } catch (error) {
       stats(sessionId).failed++;
       const providers = error instanceof SpeechUnavailableError ? error.attempted : [];

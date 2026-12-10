@@ -76,11 +76,12 @@ const environmentSchema = z.object({
   LIVEKIT_URL: z.string().optional(),
   LIVEKIT_API_KEY: z.string().optional(),
   LIVEKIT_API_SECRET: z.string().optional(),
-  OPENAI_API_KEY: z.string().optional(),
-  OPENAI_TTS_MODEL: z.string().default('gpt-4o-mini-tts'),
-  OPENAI_TTS_VOICE: z.string().default('alloy'),
-  TTS_PROVIDER: z.enum(['openai', 'gemini']).default('openai'),
-  TTS_FALLBACK_PROVIDER: z.enum(['openai', 'gemini', 'none']).default('gemini'),
+  TTS_PROVIDER: z.enum(['kokoro', 'gemini']).default('kokoro'),
+  TTS_FALLBACK_PROVIDER: z.enum(['kokoro', 'gemini', 'none']).default('gemini'),
+  KOKORO_MODEL: z.string().default('onnx-community/Kokoro-82M-v1.0-ONNX'),
+  KOKORO_DEVICE: z.string().default('cpu'),
+  KOKORO_DTYPE: z.string().default('q8'),
+  KOKORO_VOICE: z.string().default('af_heart'),
   GEMINI_TTS_MODEL: z.string().default('gemini-2.5-flash-preview-tts'),
 });
 
@@ -123,9 +124,12 @@ export const environment = {
   tts: {
     provider: parsed.data.TTS_PROVIDER,
     fallbackProvider: parsed.data.TTS_FALLBACK_PROVIDER,
-    openaiApiKey: parsed.data.OPENAI_API_KEY,
-    openaiModel: parsed.data.OPENAI_TTS_MODEL,
-    openaiVoice: parsed.data.OPENAI_TTS_VOICE,
+    kokoro: {
+      model: parsed.data.KOKORO_MODEL,
+      device: parsed.data.KOKORO_DEVICE,
+      dtype: parsed.data.KOKORO_DTYPE,
+      voice: parsed.data.KOKORO_VOICE,
+    },
   },
   allowedOrigins: parsed.data.FRONTEND_URL,
   /** null when not configured. Never log or serialise this value. */

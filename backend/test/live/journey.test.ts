@@ -25,7 +25,7 @@ describe('live journey (text turns)', { skip: !LIVE_READY && 'provider keys not 
     // MOCKED TTS (fixture tone): the journey validates logic, not a TTS provider, and must not spend TTS quota.
     resetTtsState();
     const tone = async (): Promise<{ pcm: Int16Array; sampleRate: number }> => ({ pcm: new Int16Array(24000), sampleRate: 24000 });
-    setTtsConfigOverride({ provider: 'gemini', fallback: 'none', synthesizers: { openai: tone, gemini: tone } });
+    setTtsConfigOverride({ provider: 'kokoro', fallback: 'none', synthesizers: { kokoro: tone, gemini: tone } });
     availability = await snapshotAvailability();
     fx = await createFixture();
     await addManualKnowledge(fx.productId, { kind: 'FEATURE', title: 'Checkboxes page', content: 'The Checkboxes page lets users toggle two checkboxes.', pageUrl: null });
