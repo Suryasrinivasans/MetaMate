@@ -1,0 +1,29 @@
+{
+  "name": "metamate",
+  "private": true,
+  "version": "0.1.0",
+  "description": "MetaMate - AI-powered, human-in-the-loop product demonstration agent",
+  "workspaces": [
+    "shared",
+    "backend",
+    "frontend"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "postinstall": "npm run build -w @metamate/shared",
+    "dev": "npm run build -w @metamate/shared && concurrently -n shared,backend,frontend -c magenta,cyan,green \"npm run dev -w @metamate/shared\" \"npm run dev -w @metamate/backend\" \"npm run dev -w @metamate/frontend\"",
+    "dev:backend": "npm run dev -w @metamate/backend",
+    "dev:frontend": "npm run dev -w @metamate/frontend",
+    "build": "npm run build -w @metamate/shared && npm run build -w @metamate/backend && npm run build -w @metamate/frontend",
+    "typecheck": "npm run build -w @metamate/shared && npm run typecheck -w @metamate/backend && npm run typecheck -w @metamate/frontend",
+    "db:generate": "npm run db:generate -w @metamate/backend --",
+    "db:migrate": "npm run db:migrate -w @metamate/backend",
+    "db:seed": "npm run db:seed -w @metamate/backend",
+    "db:studio": "npm run db:studio -w @metamate/backend"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.5"
+  }
+}
