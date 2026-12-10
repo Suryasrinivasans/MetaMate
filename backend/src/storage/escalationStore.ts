@@ -1,0 +1,47 @@
+import { desc, eq } from 'drizzle-orm';
+import type { EscalationStatus } from '@metamate/shared';
+import { db } from './database.js';
+import {
+  demoSessions,
+  escalations,
+  teamMembers,
+  type EscalationRow,
+  type NewEscalationRow,
+  type TeamMemberRow,
+} from './schema.js';
+
+export async function createEscalation(row: NewEscalationRow): Promise<EscalationRow> {
+  const [created] = await db.insert(escalations).values(row).returning();
+  if (!created) throw new Error('Failed to insert escalation');
+  return created;
+}
+
+export async function getEscalation(id: string): Promise<EscalationRow | undefined> {
+  const [row] = await db.select().from(escalations).where(eq(escalations.id, id));
+  return row;
+}
+
+export async function listEscalationsForSession(sessionId: string): Promise<EscalationRow[]> {
+  return db.select().from(escalations).where(eq(escalations.sessionId, sessionId)).orderBy(desc(escalations.createdAt));
+}
+
+export async function updateEscalation(
+  id: string,
+  patch: { status: EscalationStatus; assignedTeamMemberId?: string | null; acceptedAt?: Date; resolvedAt?: Date },
+): Promise<EscalationRow | undefined> {
+  const [row] = await db.update(escalations).set(patch).where(eq(escalations.id, id)).returning();
+  return row;
+}
+
+export async function listTeamMembers(): Promise<TeamMemberRow[]> {
+  return db.select().from(teamMembers);
+}
+
+/** Narrow write used when an escalation is assigned/accepted. */
+export async function setSessionAssignee(sessionId: string, teamMemberId: string | null): Promise<void> {
+  await db.update(demoSessions).set({ assignedTeamMemberId: teamMemberId }).where(eq(demoSessions.id, sessionId));
+}
+
+export async function setSessionCalendarEvent(sessionId: string, eventId: string): Promise<void> {
+  await db.update(demoSessions).set({ calendarEventId: eventId }).where(eq(demoSessions.id, sessionId));
+}

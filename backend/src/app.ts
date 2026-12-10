@@ -2,6 +2,10 @@ import cors from 'cors';
 import express from 'express';
 import { environment } from './config/environment.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+// Dev B routers
+import { analyticsRoutes } from './routes/analyticsRoutes.js';
+import { demoRuntimeRoutes } from './routes/demoRuntimeRoutes.js';
+import { escalationRoutes } from './routes/escalationRoutes.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import { healthRoutes } from './routes/healthRoutes.js';
 import { productRoutes } from './routes/productRoutes.js';
@@ -34,6 +38,11 @@ export function createApp(): express.Express {
   app.use('/api/products', productRoutes);
   // Feature routers are mounted here in phase kickoff commits, e.g.:
   // app.use('/api/demo-sessions', demoSessionRoutes);
+
+  // Dev B: AI runtime, escalation and analytics routes
+  app.use('/api', demoRuntimeRoutes);
+  app.use('/api', escalationRoutes);
+  app.use('/api', analyticsRoutes);
 
   // 3. Unknown routes, then the central error handler (must be last)
   app.use(notFoundHandler);
