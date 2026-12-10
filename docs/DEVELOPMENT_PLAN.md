@@ -258,3 +258,16 @@ Both devs:
 | Hosted Postgres (Neon or Render) | Phase 5 | Dev B |
 
 Secrets go only in your local `backend/.env` and the Render/Vercel dashboards. Never put them in commits or chat.
+
+---
+
+## Phase 2 test results (Dev B, 2026-12-11)
+| Suite | Result |
+|---|---|
+| `npm run typecheck` | clean |
+| `npm test -w @metamate/backend` (unit, OpenAI mocked) | 40 / 40 pass |
+| Live journey (real Hyperbrowser, Groq, Gemini, Postgres; mocked TTS) | 6 / 6 pass |
+| Live voice + LiveKit (real LiveKit, Groq STT on fixture; mocked TTS) | 3 / 3 pass; process exits by itself |
+| Real TTS -> STT (Gemini / OpenAI) | opt-in, **not run in this pass**; one OpenAI smoke request returned 429 (billing/quota) |
+
+Deviations from the PDFs recorded here: agent is a visible LiveKit participant publishing a native screen track and a voice track; handoff includes a briefing, quiet period and "MetaMate, continue" resume; extra escalation triggers (low confidence, deal size, frustration, repeated question); `agent:audio-failed` event added to the shared WebSocket contract.

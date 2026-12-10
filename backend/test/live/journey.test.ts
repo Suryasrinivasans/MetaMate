@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import { dispose } from '@livekit/rtc-node';
+import { resetTtsState, setTtsConfigOverride } from '../../src/integrations/ttsClient.js';
 import { activeBrowserCount } from '../../src/services/browserAutomationService.js';
 import { addManualKnowledge } from '../../src/storage/productKnowledgeStore.js';
 import { listMessages } from '../../src/storage/conversationStore.js';
+import { getAnalytics } from '../../src/storage/analyticsStore.js';
 import { listEvents } from '../../src/storage/sessionEventStore.js';
 import { isSessionQuiet } from '../../src/services/agentState.js';
 import { endDemo, handleHumanUtterance, onEscalationResolved, handleProspectText, startDemo } from '../../src/services/demoOrchestratorService.js';
@@ -19,6 +22,10 @@ describe('live journey (text turns)', { skip: !LIVE_READY && 'provider keys not 
   let availability: Awaited<ReturnType<typeof snapshotAvailability>>;
 
   before(async () => {
+    // MOCKED TTS (fixture tone): the journey validates logic, not a TTS provider, and must not spend TTS quota.
+    resetTtsState();
+    const tone = async (): Promise<{ pcm: Int16Array; sampleRate: number }> => ({ pcm: new Int16Array(24000), sampleRate: 24000 });
+    setTtsConfigOverride({ provider: 'gemini', fallback: 'none', synthesizers: { openai: tone, gemini: tone } });
     availability = await snapshotAvailability();
     fx = await createFixture();
     await addManualKnowledge(fx.productId, { kind: 'FEATURE', title: 'Checkboxes page', content: 'The Checkboxes page lets users toggle two checkboxes.', pageUrl: null });
@@ -26,10 +33,13 @@ describe('live journey (text turns)', { skip: !LIVE_READY && 'provider keys not 
   });
   after(async () => {
     await endDemo(fx.sessionId);
-    await new Promise((r) => setTimeout(r, 6000)); // let async analytics finish before deleting rows
+    // endDemo starts analytics asynchronously: wait for the row before deleting the session it references.
+    for (let i = 0; i < 60 && !(await getAnalytics(fx.sessionId)); i++) await new Promise((r) => setTimeout(r, 1000));
+    setTtsConfigOverride(null);
     await restoreAvailability(availability);
     await fx.cleanup();
     await closeDatabase();
+    await dispose(); // release the LiveKit native runtime so the process exits by itself
   });
 
   it('answers from manual knowledge', async () => {
