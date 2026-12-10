@@ -24,7 +24,8 @@ npm run dev
 | Service  | URL                              |
 | -------- | -------------------------------- |
 | Frontend | http://localhost:5173            |
-| Backend  | http://localhost:4000/api/health |
+| Backend liveness  | http://localhost:4000/api/health (always 200 while running; shows DB up/down) |
+| Backend readiness | http://localhost:4000/api/ready (200 when the DB answers, 503 otherwise) |
 
 ## Scripts (run from the repo root)
 | Command                  | Purpose                                             |
