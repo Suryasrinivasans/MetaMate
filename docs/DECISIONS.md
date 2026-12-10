@@ -17,3 +17,4 @@
 | 13 | `products.normalized_url` (unique) + `last_learned_at`; normalised by `utils/normalizeUrl.ts` | The same URL resolves to one product, so learned knowledge is reused instead of re-crawled | Confirmed |
 | 14 | `conversation_messages.sequence` (identity column) for transcript order | `now()` is constant within a transaction, so `created_at` alone can't order messages reliably | Confirmed |
 | 15 | AI provider, speech, calendar, notifications, hosted DB (Neon or Render Postgres) | Not decided yet | **Open** |
+| 16 | Demo-session join keys are HMAC-SHA256-signed grants (`mmj1.payload.sig`: session, role, subject, name, expiry) signed with backend-only `SESSION_JOIN_SECRET`; no DB column | No migration; role can't be escalated because it comes only from the signed payload. Trade-off: no early revocation (ending the session blocks use) | Confirmed (implemented Phase 2 Batch 1) |

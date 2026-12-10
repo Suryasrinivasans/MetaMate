@@ -9,6 +9,7 @@ import { escalationRoutes } from './routes/escalationRoutes.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import { healthRoutes } from './routes/healthRoutes.js';
 import { productRoutes } from './routes/productRoutes.js';
+import { demoSessionRoutes } from './routes/demoSessionRoutes.js';
 
 /**
  * Builds the Express app without starting a listener (see server.ts).
@@ -36,8 +37,7 @@ export function createApp(): express.Express {
   // 2. Routes (all under /api)
   app.use('/api', healthRoutes);
   app.use('/api/products', productRoutes);
-  // Feature routers are mounted here in phase kickoff commits, e.g.:
-  // app.use('/api/demo-sessions', demoSessionRoutes);
+  app.use('/api/demo-sessions', demoSessionRoutes);
 
   // Dev B: AI runtime, escalation and analytics routes
   app.use('/api', demoRuntimeRoutes);

@@ -18,6 +18,15 @@ export default function AppLayout() {
           >
             Products
           </NavLink>
+          <NavLink
+            to="/demo"
+            end
+            className={({ isActive }) =>
+              cn('text-sm text-muted-foreground hover:text-foreground', isActive && 'font-medium text-foreground')
+            }
+          >
+            Start a demo
+          </NavLink>
         </nav>
       </header>
       <main className="mx-auto max-w-5xl px-4 py-8">

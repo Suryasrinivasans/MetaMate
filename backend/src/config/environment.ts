@@ -34,6 +34,12 @@ const allowedOriginsSchema = z
     return origins;
   });
 
+/** Treats an empty value (e.g. `LIVEKIT_URL=` in .env) as unset. */
+const optionalString = z
+  .string()
+  .optional()
+  .transform((value) => (value && value.trim() !== '' ? value.trim() : undefined));
+
 const environmentSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
@@ -57,6 +63,21 @@ const environmentSchema = z.object({
       }
       return key;
     }),
+
+  // LiveKit (Dev A). Optional at startup; meeting endpoints return 503 until all three are set.
+  LIVEKIT_URL: optionalString.pipe(
+    z
+      .string()
+      .regex(/^(wss?|https?):\/\/[^\s]+$/, 'must be a wss:// (or https://) LiveKit server URL')
+      .optional(),
+  ),
+  LIVEKIT_API_KEY: optionalString,
+  LIVEKIT_API_SECRET: optionalString,
+  /**
+   * Signs demo-session join keys (HMAC-SHA256). Must be its own random value, never another key.
+   * Optional in development (an ephemeral per-process secret is used); required in production.
+   */
+  SESSION_JOIN_SECRET: optionalString.pipe(z.string().min(32, 'must be at least 32 characters').optional()),
 
   // Dev B provider variables. Optional at startup so the app boots without them; each
   // integration client throws a clear error when its credential is missing at use time.
@@ -107,4 +128,11 @@ export const environment = {
   allowedOrigins: parsed.data.FRONTEND_URL,
   /** null when not configured. Never log or serialise this value. */
   credentialEncryptionKey: parsed.data.CREDENTIALS_ENCRYPTION_KEY,
+  /** null unless URL, key and secret are all set. Never log or serialise the key or secret. */
+  livekit:
+    parsed.data.LIVEKIT_URL && parsed.data.LIVEKIT_API_KEY && parsed.data.LIVEKIT_API_SECRET
+      ? { url: parsed.data.LIVEKIT_URL, apiKey: parsed.data.LIVEKIT_API_KEY, apiSecret: parsed.data.LIVEKIT_API_SECRET }
+      : null,
+  /** undefined when not configured. Never log or serialise this value. */
+  sessionJoinSecret: parsed.data.SESSION_JOIN_SECRET,
 } as const;
