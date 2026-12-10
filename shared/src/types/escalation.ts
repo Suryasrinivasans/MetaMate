@@ -74,3 +74,18 @@ export interface HumanParticipantPayload {
   teamMember: TeamMemberSummary | null;
   escalationId: string | null;
 }
+
+/**
+ * Briefing for the teammate joining a live call (docs/user-flow: "handoff panel").
+ * Built by Dev B from stored events and transcript; Dev A renders it.
+ */
+export interface HandoffContext {
+  escalation: Escalation;
+  /** Pages shown so far, in order (the "path through the product"). */
+  coveredPath: Array<{ title: string | null; url: string | null }>;
+  /** The question or topic that triggered the escalation. */
+  trigger: string;
+  /** One-line inference of what the prospect cares about. */
+  inferredInterest: string;
+  transcript: ConversationMessage[];
+}

@@ -6,6 +6,7 @@ import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { analyticsRoutes } from './routes/analyticsRoutes.js';
 import { demoRuntimeRoutes } from './routes/demoRuntimeRoutes.js';
 import { escalationRoutes } from './routes/escalationRoutes.js';
+import { productKnowledgeRoutes } from './routes/productKnowledgeRoutes.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import { healthRoutes } from './routes/healthRoutes.js';
 import { productRoutes } from './routes/productRoutes.js';
@@ -39,6 +40,7 @@ export function createApp(): express.Express {
   // Feature routers are mounted here in phase kickoff commits, e.g.:
   // app.use('/api/demo-sessions', demoSessionRoutes);
 
+  app.use('/api/products/:productId/knowledge', productKnowledgeRoutes);
   // Dev B: AI runtime, escalation and analytics routes
   app.use('/api', demoRuntimeRoutes);
   app.use('/api', escalationRoutes);
