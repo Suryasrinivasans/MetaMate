@@ -131,3 +131,40 @@ export async function groqTranscribe(audio: Buffer, filename = 'audio.webm'): Pr
   );
   return result.text.trim();
 }
+
+export interface SpeechResult {
+  /** 16-bit mono PCM */
+  pcm: Int16Array;
+  sampleRate: number;
+}
+
+/** Text-to-speech with Gemini (free tier). Returns raw PCM so it can be published straight into LiveKit. */
+export async function geminiSpeech(text: string, voiceName = 'Kore'): Promise<SpeechResult> {
+  const models = [environment.geminiTtsModel, 'gemini-3.1-flash-tts-preview'];
+  let lastError: unknown;
+  for (const model of [...new Set(models)]) {
+    try {
+      const response = await withRetry('Gemini speech', () =>
+        getGemini().models.generateContent({
+          model,
+          contents: [{ role: 'user', parts: [{ text }] }],
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } },
+          },
+        }),
+      );
+      const inline = response.candidates?.[0]?.content?.parts?.find((p) => p.inlineData)?.inlineData;
+      if (!inline?.data) throw new AppError(502, 'AI_INVALID_RESPONSE', 'Gemini returned no audio');
+      let bytes = Buffer.from(inline.data, 'base64');
+      const mime = inline.mimeType ?? '';
+      const rate = Number(/rate=(\d+)/i.exec(mime)?.[1] ?? 24_000);
+      if (/wav/i.test(mime) && bytes.subarray(0, 4).toString() === 'RIFF') bytes = bytes.subarray(44);
+      const even = bytes.length - (bytes.length % 2);
+      return { pcm: new Int16Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + even)), sampleRate: rate };
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof AppError ? lastError : new AppError(502, 'AI_PROVIDER_ERROR', 'Gemini speech failed');
+}

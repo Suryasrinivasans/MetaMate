@@ -14,11 +14,14 @@
     "db:migrate:prod": "node dist/storage/migrate.js",
     "db:seed": "tsx src/storage/seed.ts",
     "dev:session": "tsx src/storage/devCreateSession.ts",
-    "db:studio": "drizzle-kit studio"
+    "db:studio": "drizzle-kit studio",
+    "test": "tsx --test \"test/unit/*.test.ts\"",
+    "test:live": "tsx --test --test-concurrency=1 --test-timeout=300000 \"test/live/*.test.ts\""
   },
   "dependencies": {
     "@google/genai": "^3.9.0",
     "@hyperbrowser/sdk": "^1.6.0",
+    "@livekit/rtc-node": "^1.2.4",
     "@metamate/shared": "*",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
@@ -26,6 +29,8 @@
     "express": "^5.3.0",
     "googleapis": "^191.0.0",
     "groq-sdk": "^1.6.0",
+    "jpeg-js": "^0.4.4",
+    "livekit-server-sdk": "^2.20.2",
     "pg": "^8.23.1",
     "playwright-core": "^1.65.2",
     "zod": "^4.6.7"

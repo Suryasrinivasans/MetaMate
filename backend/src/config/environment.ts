@@ -72,6 +72,11 @@ const environmentSchema = z.object({
   GOOGLE_REFRESH_TOKEN: z.string().optional(),
   GOOGLE_REDIRECT_URI: z.string().optional(),
   GOOGLE_CALENDAR_ID: z.string().default('primary'),
+  // LiveKit (agent publishes screen/audio). Dev A's livekitClient uses the same variables.
+  LIVEKIT_URL: z.string().optional(),
+  LIVEKIT_API_KEY: z.string().optional(),
+  LIVEKIT_API_SECRET: z.string().optional(),
+  GEMINI_TTS_MODEL: z.string().default('gemini-2.5-flash-preview-tts'),
 });
 
 const parsed = environmentSchema.safeParse(process.env);
@@ -104,6 +109,12 @@ export const environment = {
     redirectUri: parsed.data.GOOGLE_REDIRECT_URI,
     calendarId: parsed.data.GOOGLE_CALENDAR_ID,
   },
+  livekit: {
+    url: parsed.data.LIVEKIT_URL,
+    apiKey: parsed.data.LIVEKIT_API_KEY,
+    apiSecret: parsed.data.LIVEKIT_API_SECRET,
+  },
+  geminiTtsModel: parsed.data.GEMINI_TTS_MODEL,
   allowedOrigins: parsed.data.FRONTEND_URL,
   /** null when not configured. Never log or serialise this value. */
   credentialEncryptionKey: parsed.data.CREDENTIALS_ENCRYPTION_KEY,

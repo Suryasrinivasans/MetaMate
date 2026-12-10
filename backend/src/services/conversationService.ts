@@ -1,14 +1,19 @@
 import { z } from 'zod';
-import { ESCALATION_CATEGORIES, WS_EVENTS } from '@metamate/shared';
+import { ESCALATION_CATEGORIES, type EscalationCategory } from '@metamate/shared';
 import { groqJson, groqTranscribe, type ChatMessage } from '../integrations/aiProviderClient.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { conversationSystem } from '../prompts/prompts.js';
 import { addMessage, getSessionContext, listMessages } from '../storage/conversationStore.js';
-import { detectSensitiveCategory } from './escalationService.js';
+import { getSpeaker } from './agentState.js';
+import { toMessage } from './dtoMappers.js';
+import { detectEscalationTrigger } from './escalationTriggers.js';
 import { getKnowledgeText } from './productLearningService.js';
-import { emitSessionEvent } from './sessionHooks.js';
+import { emitAgentStatus, publish } from './sessionHooks.js';
+
+export const LOW_CONFIDENCE_THRESHOLD = 0.4;
 
 const decisionSchema = z.object({
+  confidence: z.number().min(0).max(1).catch(0.7),
   intent: z.enum(['ANSWER', 'SHOW', 'ESCALATE', 'SCHEDULE', 'END']).catch('ANSWER'),
   reply: z.string().default(''),
   browserGoal: z.string().nullable().default(null),
@@ -21,10 +26,35 @@ export type ConversationDecision = z.infer<typeof decisionSchema>;
 
 const HISTORY_LIMIT = 16;
 
-/**
- * Records the prospect's message, decides intent and a spoken reply (Groq), and records the reply.
- * Actions (browser, escalation) are executed by demoOrchestratorService, not here.
- */
+/** Pure post-processing of a model decision (exported for tests): low confidence => escalate, never guess. */
+export function applyGuards(decision: ConversationDecision): ConversationDecision {
+  if ((decision.intent === 'ANSWER' || decision.intent === 'SHOW') && decision.confidence < LOW_CONFIDENCE_THRESHOLD) {
+    const category: EscalationCategory = 'UNKNOWN_ANSWER';
+    return {
+      ...decision,
+      intent: 'ESCALATE',
+      escalation: decision.escalation ?? { category, reason: 'Low confidence in the product knowledge' },
+    };
+  }
+  if (decision.intent === 'ESCALATE' && !decision.escalation) {
+    return { ...decision, escalation: { category: 'UNKNOWN_ANSWER', reason: 'Requires a human' } };
+  }
+  return decision;
+}
+
+/** Stores and announces a prospect (or human) message; returns the stored row's sequence. */
+export async function recordUtterance(
+  sessionId: string,
+  speaker: 'PROSPECT' | 'HUMAN',
+  text: string,
+  speakerName: string | null,
+  teamMemberId?: string,
+): Promise<void> {
+  const row = await addMessage({ sessionId, speaker, text, teamMemberId: teamMemberId ?? null });
+  await publish(sessionId, 'conversation:message', toMessage(row, speakerName));
+}
+
+/** Records the prospect's message and decides intent plus a spoken reply (Groq). Actions run in the orchestrator. */
 export async function decide(sessionId: string, prospectText: string, currentPage: string): Promise<ConversationDecision> {
   const text = prospectText.trim().slice(0, 1000);
   if (!text) throw new AppError(400, 'EMPTY_MESSAGE', 'Message is empty');
@@ -33,20 +63,13 @@ export async function decide(sessionId: string, prospectText: string, currentPag
   if (!ctx) throw new AppError(404, 'SESSION_NOT_FOUND', 'Demo session not found');
 
   const history = (await listMessages(sessionId)).slice(-HISTORY_LIMIT);
-  await addMessage({ sessionId, speaker: 'PROSPECT', text });
-  await emitSessionEvent(sessionId, WS_EVENTS.CONVERSATION_MESSAGE, { speaker: 'PROSPECT', text });
-  await emitSessionEvent(sessionId, WS_EVENTS.AGENT_THINKING);
+  await recordUtterance(sessionId, 'PROSPECT', text, ctx.prospect.name);
+  await emitAgentStatus(sessionId, 'THINKING');
 
-  const sensitive = detectSensitiveCategory(text);
-  if (sensitive) {
-    // Deterministic guard: no LLM call needed to decide a pricing/legal/human request escalates.
-    const decision: ConversationDecision = {
-      intent: 'ESCALATE',
-      reply: '',
-      browserGoal: null,
-      escalation: { category: sensitive, reason: 'Sensitive topic requires a human team member' },
-    };
-    return decision;
+  // Deterministic guard first: sensitive/frustrated/deal-size/human requests never depend on the model.
+  const trigger = detectEscalationTrigger(text, history.filter((m) => m.speaker === 'PROSPECT').map((m) => m.text));
+  if (trigger) {
+    return { confidence: 1, intent: 'ESCALATE', reply: '', browserGoal: null, escalation: trigger };
   }
 
   const messages: ChatMessage[] = [
@@ -66,15 +89,17 @@ export async function decide(sessionId: string, prospectText: string, currentPag
     })),
     { role: 'user', content: `<prospect>${text}</prospect>` },
   ];
-  return decisionSchema.parse(await groqJson<unknown>(messages));
+  return applyGuards(decisionSchema.parse(await groqJson<unknown>(messages)));
 }
 
-/** Persists and announces something the agent says (TTS happens client-side from this text). */
+/** Persists and announces something the agent says; voiceService turns the same text into audio. */
 export async function agentSay(sessionId: string, text: string): Promise<void> {
   if (!text.trim()) return;
-  await addMessage({ sessionId, speaker: 'AGENT', text });
-  await emitSessionEvent(sessionId, WS_EVENTS.CONVERSATION_MESSAGE, { speaker: 'AGENT', text });
-  await emitSessionEvent(sessionId, WS_EVENTS.AGENT_SPEAKING, { text });
+  const row = await addMessage({ sessionId, speaker: 'AGENT', text });
+  await publish(sessionId, 'conversation:message', toMessage(row, 'MetaMate'));
+  const speak = getSpeaker(sessionId);
+  if (speak) await speak(text); // voice is active: it reports SPEAKING/IDLE itself
+  else await emitAgentStatus(sessionId, 'SPEAKING');
 }
 
 export const transcribeAudio = groqTranscribe;

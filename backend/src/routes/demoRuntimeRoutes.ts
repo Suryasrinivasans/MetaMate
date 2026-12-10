@@ -2,59 +2,76 @@ import express, { Router } from 'express';
 import { z } from 'zod';
 import type { ApiSuccessResponse } from '@metamate/shared';
 import { AppError } from '../middleware/errorHandler.js';
-import { endDemo, handleProspectMessage, startDemo } from '../services/demoOrchestratorService.js';
-import { learnProduct } from '../services/productLearningService.js';
-import { getBrowserViewUrl } from '../services/screenShareService.js';
 import { transcribeAudio } from '../services/conversationService.js';
+import { endDemo, handleHumanUtterance, handleProspectText, startDemo } from '../services/demoOrchestratorService.js';
+import { learnProduct } from '../services/productLearningService.js';
+import { getScreenShare } from '../services/screenShareService.js';
 
 /**
- * AI runtime endpoints (Dev B). Dev A's session/product routes can call the same services directly
- * instead; these exist so the AI journey is testable end to end on its own.
+ * AI runtime endpoints (Dev B). Mounted under /api/demo-sessions/:sessionId/runtime/* (planned
+ * shape) and /api/sessions/:sessionId/runtime/* (Phase-1 alias, kept until Dev A switches).
+ * Dev A's session routes may call the same services directly instead.
  */
 export const demoRuntimeRoutes = Router();
 
-const uuid = z.uuid();
 function id(value: unknown, label: string): string {
-  const parsed = uuid.safeParse(value);
+  const parsed = z.uuid().safeParse(value);
   if (!parsed.success) throw new AppError(400, 'INVALID_ID', `Invalid ${label}`);
   return parsed.data;
 }
 const ok = <T>(data: T): ApiSuccessResponse<T> => ({ success: true, data });
+const PREFIXES = ['/demo-sessions/:sessionId/runtime', '/sessions/:sessionId/runtime'];
 
 demoRuntimeRoutes.post('/products/:productId/learn', async (req, res) => {
   const force = z.object({ force: z.boolean().optional() }).safeParse(req.body ?? {});
   res.json(ok(await learnProduct(id(req.params.productId, 'product id'), { force: force.success ? force.data.force : false })));
 });
 
-demoRuntimeRoutes.post('/sessions/:sessionId/runtime/start', async (req, res) => {
-  const { liveUrl } = await startDemo(id(req.params.sessionId, 'session id'));
-  res.json(ok({ started: true, hasLiveView: Boolean(liveUrl) }));
-});
+for (const prefix of PREFIXES) {
+  demoRuntimeRoutes.post(`${prefix}/start`, async (req, res) => {
+    const { liveUrl } = await startDemo(id(param(req, 'sessionId'), 'session id'));
+    res.json(ok({ started: true, hasLiveView: Boolean(liveUrl) }));
+  });
 
-demoRuntimeRoutes.get('/sessions/:sessionId/runtime/view', (req, res) => {
-  const url = getBrowserViewUrl(id(req.params.sessionId, 'session id'));
-  if (!url) throw new AppError(404, 'NO_LIVE_VIEW', 'No live browser view for this session');
-  res.json(ok({ liveUrl: url }));
-});
+  demoRuntimeRoutes.get(`${prefix}/view`, (req, res) => {
+    const share = getScreenShare(id(param(req, 'sessionId'), 'session id'));
+    if (!share) throw new AppError(404, 'NO_SCREEN_SHARE', 'No screen share for this session');
+    res.json(ok(share));
+  });
 
-demoRuntimeRoutes.post('/sessions/:sessionId/runtime/message', async (req, res) => {
-  const body = z.object({ text: z.string().min(1).max(1000) }).safeParse(req.body);
-  if (!body.success) throw new AppError(400, 'INVALID_BODY', 'text (1-1000 chars) is required');
-  res.json(ok(await handleProspectMessage(id(req.params.sessionId, 'session id'), body.data.text)));
-});
+  demoRuntimeRoutes.post(`${prefix}/message`, async (req, res) => {
+    const body = z.object({ text: z.string().min(1).max(1000) }).safeParse(req.body);
+    if (!body.success) throw new AppError(400, 'INVALID_BODY', 'text (1-1000 chars) is required');
+    res.json(ok(await handleProspectText(id(param(req, 'sessionId'), 'session id'), body.data.text)));
+  });
 
-/** Speech-to-text: raw audio body (audio/webm etc.), returns the transcript. */
-demoRuntimeRoutes.post(
-  '/sessions/:sessionId/runtime/transcribe',
-  express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '10mb' }),
-  async (req, res) => {
-    id(req.params.sessionId, 'session id');
-    if (!Buffer.isBuffer(req.body) || req.body.length === 0) throw new AppError(400, 'INVALID_BODY', 'Audio body is required');
-    res.json(ok({ text: await transcribeAudio(req.body) }));
-  },
-);
+  /** A teammate's utterance (until Phase 3 voice routing exists). "MetaMate, continue" resumes the agent. */
+  demoRuntimeRoutes.post(`${prefix}/human-message`, async (req, res) => {
+    const body = z.object({ text: z.string().min(1).max(1000), teamMemberId: z.uuid(), name: z.string().nullable().optional() }).safeParse(req.body);
+    if (!body.success) throw new AppError(400, 'INVALID_BODY', 'text and teamMemberId are required');
+    const resumed = await handleHumanUtterance(id(param(req, 'sessionId'), 'session id'), body.data.text, body.data.teamMemberId, body.data.name ?? null);
+    res.json(ok({ resumed }));
+  });
 
-demoRuntimeRoutes.post('/sessions/:sessionId/runtime/end', async (req, res) => {
-  await endDemo(id(req.params.sessionId, 'session id'));
-  res.json(ok({ ended: true }));
-});
+  /** Speech-to-text: raw audio body (audio/*), returns the transcript. */
+  demoRuntimeRoutes.post(
+    `${prefix}/transcribe`,
+    express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '10mb' }),
+    async (req, res) => {
+      id(param(req, 'sessionId'), 'session id');
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) throw new AppError(400, 'INVALID_BODY', 'Audio body is required');
+      const ext = String(req.headers['content-type'] ?? '').includes('wav') ? 'wav' : 'webm';
+      res.json(ok({ text: await transcribeAudio(req.body, `audio.${ext}`) }));
+    },
+  );
+
+  demoRuntimeRoutes.post(`${prefix}/end`, async (req, res) => {
+    await endDemo(id(param(req, 'sessionId'), 'session id'));
+    res.json(ok({ ended: true }));
+  });
+}
+
+/** Express 5 types templated-path params loosely; read them explicitly. */
+function param(req: { params: unknown }, name: string): unknown {
+  return (req.params as Record<string, unknown>)[name];
+}

@@ -47,3 +47,12 @@ export async function replaceLearnedKnowledge(
     }
   });
 }
+
+export async function addManualKnowledge(
+  productId: string,
+  row: { kind: NewProductKnowledgeRow['kind']; title: string; content: string; pageUrl: string | null },
+): Promise<ProductKnowledgeRow> {
+  const [created] = await db.insert(productKnowledge).values({ ...row, productId, source: 'MANUAL' }).returning();
+  if (!created) throw new Error('Failed to insert knowledge');
+  return created;
+}
