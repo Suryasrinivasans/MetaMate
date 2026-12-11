@@ -48,7 +48,7 @@ Prospect: ${prospect.name} <${prospect.email}>
 Session : ${session.id}
 
 Test commands:
-  curl -X POST ${base}/products/${product.id}/learn
+  curl -X POST "${base}/products/${product.id}/learn?wait=true"
   curl -X POST ${base}/sessions/${session.id}/runtime/start
   curl -X POST ${base}/sessions/${session.id}/runtime/message ${json} -d '{"text":"What can this product do?"}'
   curl -X POST ${base}/sessions/${session.id}/runtime/message ${json} -d '{"text":"How much does it cost?"}'

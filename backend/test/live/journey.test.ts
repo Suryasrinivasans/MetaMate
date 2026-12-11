@@ -149,4 +149,18 @@ describe('live journey (text turns)', { skip: !LIVE_READY && 'provider keys not 
     assert.equal(handoffs.get(fx.sessionId), undefined);
     assert.equal(handoffs.pendingTimers(), 0, 'no escalation timer outlives the session');
   });
+
+  it('analytics are saved within a minute of the end, from recorded data', async () => {
+    let report = await getAnalytics(fx.sessionId);
+    for (let i = 0; i < 60 && !report; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      report = await getAnalytics(fx.sessionId);
+    }
+    assert.ok(report, 'analytics row exists');
+    assert.ok(report.durationSeconds > 0, `duration: ${report.durationSeconds}`);
+    assert.equal(report.escalationCount, (await listEscalationsForSession(fx.sessionId)).length);
+    assert.ok(report.escalationCount >= 2, `escalations: ${report.escalationCount}`);
+    assert.ok(report.questionsAsked.length >= 1, 'questions are listed (AI or recorded)');
+    assert.ok(report.summary.length > 0, 'a summary or the labelled fallback is present');
+  });
 });

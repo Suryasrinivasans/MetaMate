@@ -290,7 +290,7 @@ export function createHandoffCoordinator(deps: HandoffDeps, options: HandoffOpti
         };
         active.set(sessionId, handoff);
         deps.setQuiet(sessionId, true, escalation.id);
-        logger.info('Expert invitation created', { sessionId, escalationId: escalation.id, expiresAt: invitation.expiresAt, alreadyHere });
+        logger.info('Expert invitation created', { sessionId, escalationId: escalation.id, category: escalation.category, reason: escalation.reason?.slice(0, 120), expiresAt: invitation.expiresAt, alreadyHere });
 
         if (alreadyHere) {
           // Repeat escalation to someone still in the call: no waiting, no new notification.
