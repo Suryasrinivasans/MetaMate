@@ -83,13 +83,22 @@ export async function learnProduct(productId: string, options: { force?: boolean
       }
       visited.add(obs.url);
 
-      const analysis = pageAnalysisSchema.parse(
-        await geminiJson<unknown>({
-          system: PAGE_LEARNING_SYSTEM,
-          prompt: `<page_content>\nURL: ${obs.url}\nTitle: ${obs.title}\nText: ${obs.text}\nElements: ${JSON.stringify(obs.elements.slice(0, 40))}\n</page_content>`,
-          image: { data: await screenshot(browserKey), mimeType: 'image/jpeg' },
-        }),
-      );
+      let analysis: z.infer<typeof pageAnalysisSchema>;
+      try {
+        analysis = pageAnalysisSchema.parse(
+          await geminiJson<unknown>({
+            system: PAGE_LEARNING_SYSTEM,
+            prompt: `<page_content>\nURL: ${obs.url}\nTitle: ${obs.title}\nText: ${obs.text}\nElements: ${JSON.stringify(obs.elements.slice(0, 40))}\n</page_content>`,
+            image: { data: await screenshot(browserKey), mimeType: 'image/jpeg' },
+          }),
+        );
+      } catch (error) {
+        // One bad page (AI error, invalid JSON) must not discard what the other pages taught us.
+        logger.warn('Skipping page that could not be analysed', { productId, error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
+        currentUrl = queue.shift() ?? null;
+        if (!currentUrl) break;
+        continue;
+      }
 
       drafts.push({
         kind: 'PAGE',
@@ -124,12 +133,16 @@ export async function learnProduct(productId: string, options: { force?: boolean
 
     if (drafts.length === 0) throw new AppError(502, 'LEARNING_EMPTY', 'No product knowledge could be extracted');
 
-    const overview = overviewSchema.parse(
-      await geminiJson<unknown>({
-        system: PRODUCT_OVERVIEW_SYSTEM,
-        prompt: drafts.map((d) => `${d.kind}: ${d.title} - ${d.content}`).join('\n').slice(0, 12_000),
-      }),
-    );
+    // The overview is optional: without it the page knowledge is still stored.
+    const overview = await geminiJson<unknown>({
+      system: PRODUCT_OVERVIEW_SYSTEM,
+      prompt: drafts.map((d) => `${d.kind}: ${d.title} - ${d.content}`).join('\n').slice(0, 12_000),
+    })
+      .then((raw) => overviewSchema.parse(raw))
+      .catch((error: unknown) => {
+        logger.warn('Product overview failed; storing page knowledge only', { productId, error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
+        return { description: '', demoFlow: [] as string[] };
+      });
     if (overview.demoFlow.length > 0) {
       drafts.unshift({
         kind: 'NOTE',

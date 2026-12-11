@@ -101,10 +101,11 @@ export async function startAgent(sessionId: string): Promise<void> {
           await handleHumanUtterance(sessionId, text, teamMemberIdFromIdentity(participant.identity), participant.name || null);
         },
       });
-      watchParticipants(sessionId, ctx.session.roomName);
     } catch (error) {
       logger.warn('Voice unavailable; continuing with text only', { sessionId, error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
     }
+    // Expert join detection needs only the agent's room connection (screen share also opens it), not voice.
+    watchParticipants(sessionId, ctx.session.roomName);
   }
   await agentSay(sessionId, greetingText(ctx.prospect.name, ctx.product.name));
   await idleIfSilent(sessionId);
@@ -360,7 +361,10 @@ setHandoffResumeHandler(async (sessionId, escalationId, line) => {
  * handoff hands control back; from anyone else it changes nothing. Returns true if the agent resumed.
  */
 export async function handleHumanUtterance(sessionId: string, text: string, teamMemberId: string | null, name: string | null): Promise<boolean> {
-  await recordUtterance(sessionId, 'HUMAN', text.trim().slice(0, 1000), name, teamMemberId ?? undefined);
+  // A failed transcript write (e.g. the member row was removed mid-call) must not swallow the cue.
+  await recordUtterance(sessionId, 'HUMAN', text.trim().slice(0, 1000), name, teamMemberId ?? undefined).catch((error: unknown) =>
+    logger.warn('Could not record teammate line', { sessionId, error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' }),
+  );
   if (!isContinueCue(text)) return false;
   return (await handBack(sessionId, { actor: { kind: 'CUE', teamMemberId } })).resumed;
 }
