@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { environment } from '../config/environment.js';
+import { waitForKokoro } from '../integrations/kokoroClient.js';
 import { disconnectAgent } from '../integrations/livekitAgentClient.js';
 import { groqJson } from '../integrations/aiProviderClient.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -101,6 +102,11 @@ export async function startDemo(sessionId: string): Promise<{ liveUrl: string | 
     await setStatus(sessionId, 'INITIALIZING');
     await emitLifecycle(sessionId, 'session:initializing');
 
+    // Local voice must be loaded before the call starts (the model takes a while on a cold start).
+    if (environment.tts.provider === 'kokoro' && !(await waitForKokoro(120_000))) {
+      logger.warn('Kokoro not ready; voice will use the fallback provider or text only', { sessionId });
+    }
+
     // Reuses stored knowledge when the product was already learned.
     await learnProduct(product.id).catch((error: unknown) => {
       if (error instanceof AppError && error.code === 'LEARNING_IN_PROGRESS') return;
@@ -200,6 +206,7 @@ async function pursueBrowserGoal(sessionId: string, goal: string): Promise<strin
   let lastNarration = '';
   let anyVerified = false;
   let lastFailure = '';
+  let failures = 0;
   for (let step = 0; step < MAX_BROWSER_STEPS; step++) {
     const obs = await observe(sessionId);
     const plan = plannerSchema.parse(
@@ -227,8 +234,10 @@ async function pursueBrowserGoal(sessionId: string, goal: string): Promise<strin
       await publish(sessionId, 'browser:error', { message: error instanceof AppError ? error.message : 'Browser action failed', recoverable });
       lastFailure = error instanceof AppError ? error.message : 'the page did not respond';
       logger.warn('Browser action failed', { sessionId, action: action.type, error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
-      if (recoverable) break;
-      break;
+      // Policy refusals are final. A timeout/stale element (page changed or was still loading under CPU
+      // load) gets one fresh observe + re-plan before giving up.
+      if (recoverable || ++failures >= 2) break;
+      continue;
     }
     await publish(sessionId, 'browser:action-completed', { action: result.action, description: result.description, state: result.state });
     if (result.verified) {

@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { environment } from './config/environment.js';
 import { createApp } from './app.js';
 import { closeDatabase, isDatabaseReachable } from './storage/database.js';
+import { warmupKokoro } from './integrations/kokoroClient.js';
 import { logger } from './utils/logger.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -28,6 +29,12 @@ server.listen(environment.port, () => {
     environment: environment.nodeEnv,
     allowedOrigins: environment.allowedOrigins,
   });
+
+  // Local TTS: load the Kokoro model in the background so the first spoken reply is not slow.
+  // Readiness: GET /api/tts/status. Failure is logged and Gemini (if configured) is used instead.
+  if (environment.tts.provider === 'kokoro' || environment.tts.fallbackProvider === 'kokoro') {
+    void warmupKokoro().catch(() => undefined);
+  }
 
   // Report DB status at startup without blocking it: /api/ready returns 503 until the DB is reachable.
   void isDatabaseReachable().then((reachable) => {

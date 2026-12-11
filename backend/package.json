@@ -17,7 +17,10 @@
     "dev:invite": "tsx src/devInviteHuman.ts",
     "db:studio": "drizzle-kit studio",
     "test": "tsx --test \"test/unit/*.test.ts\"",
-    "test:live": "tsx --test --test-concurrency=1 --test-timeout=300000 \"test/live/*.test.ts\""
+    "test:live": "tsx --test --test-concurrency=1 --test-timeout=300000 \"test/live/journey.test.ts\" \"test/live/voice.test.ts\" \"test/live/ttsProviders.test.ts\" \"test/live/audioFailed.test.ts\"",
+    "kokoro:warmup": "tsx src/scripts/kokoroWarmup.ts",
+    "test:kokoro": "tsx --test --test-timeout=600000 \"test/live/kokoro.test.ts\"",
+    "kokoro:setup": "node scripts/kokoro-setup.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.9.0",
@@ -31,6 +34,7 @@
     "googleapis": "^191.0.0",
     "groq-sdk": "^1.6.0",
     "jpeg-js": "^0.4.4",
+    "kokoro-js": "^1.2.1",
     "livekit-server-sdk": "^2.20.2",
     "pg": "^8.23.1",
     "playwright-core": "^1.65.2",

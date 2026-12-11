@@ -1,5 +1,6 @@
 import { AudioFrame, AudioStream, type RemoteAudioTrack, type RemoteParticipant } from '@livekit/rtc-node';
-import { geminiSpeech, groqTranscribe } from '../integrations/aiProviderClient.js';
+import { groqTranscribe } from '../integrations/aiProviderClient.js';
+import { SpeechUnavailableError, clearSpeechCache, splitSentences, synthesizeSpeechCached } from '../integrations/ttsClient.js';
 import {
   AGENT_SAMPLE_RATE,
   connectAgent,
@@ -10,7 +11,7 @@ import {
 } from '../integrations/livekitAgentClient.js';
 import { logger } from '../utils/logger.js';
 import { clearSpeaker, setSpeaker } from './agentState.js';
-import { emitAgentStatus } from './sessionHooks.js';
+import { emitAgentStatus, publish } from './sessionHooks.js';
 
 /**
  * Turn-based voice: prospect mic -> energy VAD -> Groq Whisper -> handler -> Gemini TTS -> agent audio track.
@@ -33,6 +34,18 @@ interface VoiceSession {
 }
 
 const sessions = new Map<string, VoiceSession>();
+const speechStats = new Map<string, { spoken: number; failed: number }>();
+
+function stats(sessionId: string): { spoken: number; failed: number } {
+  let s = speechStats.get(sessionId);
+  if (!s) speechStats.set(sessionId, (s = { spoken: 0, failed: 0 }));
+  return s;
+}
+
+/** How many agent replies were voiced vs. failed (for tests and diagnostics). */
+export function getSpeechStats(sessionId: string): { spoken: number; failed: number } {
+  return { ...stats(sessionId) };
+}
 
 const VAD_RATE = 16_000;
 const SPEECH_RMS = 700; // int16 RMS threshold; tuned for typical mic levels
@@ -95,6 +108,8 @@ export async function stopVoice(sessionId: string): Promise<void> {
   voice.connection.audioSource?.clearQueue();
   sessions.delete(sessionId);
   clearSpeaker(sessionId);
+  clearSpeechCache(sessionId);
+  speechStats.delete(sessionId);
 }
 
 /** Cuts current playback and drops queued speech (prospect barge-in). */
@@ -110,14 +125,33 @@ function enqueueSpeech(sessionId: string, text: string): Promise<void> {
   if (!voice || voice.stopped) return Promise.resolve();
   const epoch = voice.epoch;
   voice.queue = voice.queue.then(async () => {
-    if (voice.stopped || voice.epoch !== epoch) return; // interrupted while waiting
+    const alive = (): boolean => !voice.stopped && voice.epoch === epoch;
+    if (!alive()) return; // interrupted while waiting
     try {
-      const speech = await geminiSpeech(text);
-      if (voice.stopped || voice.epoch !== epoch) return;
-      voice.speaking = true;
-      await emitAgentStatus(sessionId, 'SPEAKING');
-      await playPcm(voice, speech.pcm, speech.sampleRate, epoch);
+      // Sentence pipelining: sentence N+1 is synthesized while sentence N plays, so speech starts after
+      // the FIRST sentence is ready. Synthesis itself is serialized by the provider queue.
+      const parts = splitSentences(text);
+      let next = synthesizeSpeechCached(sessionId, parts[0] ?? text);
+      let spokeAny = false;
+      for (let i = 0; i < parts.length; i++) {
+        const speech = await next;
+        next = i + 1 < parts.length ? synthesizeSpeechCached(sessionId, parts[i + 1]!) : Promise.resolve(speech);
+        next.catch(() => undefined); // surfaced when awaited; avoid an unhandled rejection if we stop early
+        if (!alive()) return;
+        if (!voice.speaking) {
+          voice.speaking = true;
+          await emitAgentStatus(sessionId, 'SPEAKING');
+        }
+        await playPcm(voice, speech.pcm, speech.sampleRate, epoch);
+        spokeAny = true;
+        stats(sessionId).spoken++;
+      }
+      if (!spokeAny) throw new SpeechUnavailableError([]);
     } catch (error) {
+      stats(sessionId).failed++;
+      const providers = error instanceof SpeechUnavailableError ? error.attempted : [];
+      // The text reply was already delivered; make the missing voice visible instead of silent.
+      await publish(sessionId, 'agent:audio-failed', { message: 'The voice reply could not be generated. Showing text only.', providers });
       logger.warn('Speech synthesis/playback failed', { sessionId, error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
     } finally {
       voice.speaking = false;

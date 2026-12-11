@@ -28,6 +28,8 @@ export const WS_EVENTS = {
   AGENT_THINKING: 'agent:thinking',
   AGENT_SPEAKING: 'agent:speaking',
   AGENT_IDLE: 'agent:idle',
+  /** The agent's text reply exists but its voice could not be generated or played. */
+  AGENT_AUDIO_FAILED: 'agent:audio-failed',
 
   BROWSER_READY: 'browser:ready',
   BROWSER_NAVIGATING: 'browser:navigating',
@@ -66,6 +68,13 @@ export interface AgentStatusPayload {
   status: AgentStatus;
 }
 
+/** agent:audio-failed. The text reply is still delivered via conversation:message. */
+export interface AgentAudioFailedPayload {
+  message: string;
+  /** Providers that were tried, in order, e.g. ['openai', 'gemini']. */
+  providers: string[];
+}
+
 /** analytics:ready */
 export interface AnalyticsReadyPayload {
   analytics: DemoAnalytics;
@@ -82,6 +91,7 @@ export interface WebSocketEventPayloads {
   'agent:thinking': AgentStatusPayload;
   'agent:speaking': AgentStatusPayload;
   'agent:idle': AgentStatusPayload;
+  'agent:audio-failed': AgentAudioFailedPayload;
 
   'browser:ready': BrowserReadyPayload;
   'browser:navigating': BrowserNavigatingPayload;

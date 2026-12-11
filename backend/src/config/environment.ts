@@ -95,6 +95,12 @@ const environmentSchema = z.object({
   GOOGLE_CALENDAR_ID: z.string().default('primary'),
   // LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET are declared once above and shared by
   // Dev A's livekitClient (rooms, participant tokens) and Dev B's agent (screen + voice publishing).
+  TTS_PROVIDER: z.enum(['kokoro', 'gemini']).default('kokoro'),
+  TTS_FALLBACK_PROVIDER: z.enum(['kokoro', 'gemini', 'none']).default('gemini'),
+  KOKORO_MODEL: z.string().default('onnx-community/Kokoro-82M-v1.0-ONNX'),
+  KOKORO_DEVICE: z.string().default('cpu'),
+  KOKORO_DTYPE: z.string().default('q8'),
+  KOKORO_VOICE: z.string().default('af_heart'),
   GEMINI_TTS_MODEL: z.string().default('gemini-2.5-flash-preview-tts'),
 });
 
@@ -138,6 +144,16 @@ export const environment = {
     apiSecret: parsed.data.LIVEKIT_API_SECRET,
   },
   geminiTtsModel: parsed.data.GEMINI_TTS_MODEL,
+  tts: {
+    provider: parsed.data.TTS_PROVIDER,
+    fallbackProvider: parsed.data.TTS_FALLBACK_PROVIDER,
+    kokoro: {
+      model: parsed.data.KOKORO_MODEL,
+      device: parsed.data.KOKORO_DEVICE,
+      dtype: parsed.data.KOKORO_DTYPE,
+      voice: parsed.data.KOKORO_VOICE,
+    },
+  },
   allowedOrigins: parsed.data.FRONTEND_URL,
   /** null when not configured. Never log or serialise this value. */
   credentialEncryptionKey: parsed.data.CREDENTIALS_ENCRYPTION_KEY,
