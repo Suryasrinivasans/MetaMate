@@ -180,7 +180,7 @@ root `package.json`, `package-lock.json`, `backend/package.json`, `frontend/pack
 
 **Goal:** a complex question brings a human team member into the **same** call, with context.
 
-> **As built (2026-12-11), where it differs from the plan below:** no `join_key_hash` migration. Escalation endpoints use the participant's signed join key as a Bearer token (DECISIONS #18). The invite route is `/join/:sessionId#invite=…` (key in the fragment), and the page previews the hand-off and then accepts. No notification channel was chosen: the operator console `/team` (was "TeamMembersPage") shows the live invitation links (#22). `human:joined/left` comes from Dev A's `humanPresenceService` (#19). The backend adds an accept timeout and a rejoin grace period (#20). Full contract: `API_CONTRACTS.md` → Escalation API and WebSocket events.
+> **As built (2026-12-11), where it differs from the plan below:** no `join_key_hash` migration. Escalation endpoints use the participant's signed join key as a Bearer token (DECISIONS #18). The invite route is `/join/:sessionId#invite=…` (key in the fragment), and the page previews the hand-off and then accepts. The expert is notified by a Google Calendar invite (Dev B); the operator console `/team` (was "TeamMembersPage") also shows the live invitation links. After the Phase 3 merge, Dev B's `handoffCoordinator` owns presence, the 120 s join timeout and the 20 s rejoin grace, and `ACCEPTED` means the expert is in the room (#23). Full contract: `API_CONTRACTS.md` → Escalation API and WebSocket events.
 
 ### Kickoff commit
 - **Decide the notification channel** (email or Slack webhook). Add its package and env vars.

@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useParticipants } from '@livekit/components-react'
-import { ESCALATION_ACCEPT_TIMEOUT_SECONDS, type SessionEscalation } from '@metamate/shared'
+import { EXPERT_JOIN_TIMEOUT_SECONDS, type SessionEscalation } from '@metamate/shared'
 import { Loader2, UserCheck, UserRound, UserX, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { TEAM_ROLE_LABELS } from '@/lib/format'
@@ -45,8 +45,8 @@ function formatRemaining(ms: number): string {
  *
  *   REQUESTED                        -> Finding the right teammate
  *   ASSIGNED                         -> Connecting you with <name> / waiting for them (countdown)
- *   ACCEPTED, not yet in the room    -> <name> accepted and is joining
  *   ACCEPTED, in the room (LiveKit)  -> <name> has joined the call; MetaMate is listening
+ *   ACCEPTED, not in the room        -> <name> dropped out or is still connecting on our side; waiting
  *   UNAVAILABLE                      -> Expert unavailable: continue or schedule
  *   RESOLVED (live, briefly)         -> MetaMate is resuming the demo
  */
@@ -103,7 +103,7 @@ export default function EscalationBanner(props: EscalationBannerProps) {
       title = 'Finding the right teammate…'
       break
     case 'ASSIGNED': {
-      const deadline = Date.parse(escalation.createdAt) + ESCALATION_ACCEPT_TIMEOUT_SECONDS * 1000
+      const deadline = Date.parse(escalation.createdAt) + EXPERT_JOIN_TIMEOUT_SECONDS * 1000
       const remaining = deadline - now
       title = `Connecting you with ${name}${roleLabel ? ` (${roleLabel})` : ''}`
       detail =
@@ -121,8 +121,9 @@ export default function EscalationBanner(props: EscalationBannerProps) {
         title = `${name} has joined the call`
         detail = 'MetaMate is listening while you talk.'
       } else {
-        title = `${name} accepted and is joining the call…`
-        detail = 'MetaMate stays quiet until they arrive.'
+        // ACCEPTED is recorded when the server sees them in the room; this view may lag, or they dropped out.
+        title = `Waiting for ${name} to (re)connect…`
+        detail = "MetaMate stays quiet for now and carries on if they don't come back."
         actions = cancelAction
       }
       break

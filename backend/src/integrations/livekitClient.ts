@@ -106,30 +106,6 @@ export async function listParticipantIdentities(roomName: string): Promise<strin
   return (await rooms().listParticipants(roomName)).map((participant) => participant.identity);
 }
 
-export interface RoomParticipant {
-  identity: string;
-  name: string;
-  /** Token attributes set by createParticipantToken (participants cannot change them). */
-  attributes: Record<string, string>;
-}
-
-/**
- * Who is connected to the room right now, according to the LiveKit server (authoritative).
- * A room that does not exist (closed, or not created yet) has no participants.
- */
-export async function listRoomParticipants(roomName: string): Promise<RoomParticipant[]> {
-  try {
-    return (await rooms().listParticipants(roomName)).map((participant) => ({
-      identity: participant.identity,
-      name: participant.name,
-      attributes: { ...participant.attributes },
-    }));
-  } catch (error) {
-    if (error instanceof ServerError && (error.status === 404 || error.code === 'not_found')) return [];
-    throw error;
-  }
-}
-
 export interface ParticipantTokenOptions {
   roomName: string;
   identity: string;

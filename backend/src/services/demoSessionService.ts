@@ -20,7 +20,7 @@ import {
 import { AppError } from '../middleware/errorHandler.js';
 import { environment } from '../config/environment.js';
 import { findProductById } from '../storage/productStore.js';
-import { findActiveEscalationForMember } from '../storage/escalationStore.js';
+import { findJoinableEscalationForMember } from '../storage/escalationStore.js';
 import { findTeamMemberById } from '../storage/teamMemberStore.js';
 import type { DemoSessionRow, ProspectRow, TeamMemberRow } from '../storage/schema.js';
 import {
@@ -77,7 +77,7 @@ function requireLiveKit(): void {
   }
 }
 
-async function requireSession(id: string): Promise<DemoSessionRow> {
+export async function requireSession(id: string): Promise<DemoSessionRow> {
   const session = await findSessionById(id);
   if (!session) throw new AppError(404, 'NOT_FOUND', 'Demo session not found');
   return session;
@@ -317,12 +317,10 @@ export async function joinDemoSession(id: string, joinKey: string): Promise<Join
   if (isTerminalSessionStatus(session.status)) throw new AppError(409, 'SESSION_ENDED', 'This demo has already ended.');
   if (!JOINABLE.includes(session.status)) throw new AppError(409, 'SESSION_NOT_READY', 'This demo is not ready to join yet.');
   requireLiveKit();
-  // An invited expert gets media access only for a hand-off they have accepted (POST /escalations/:id/accept).
-  if (grant.role === 'HUMAN') {
-    const escalation = await findActiveEscalationForMember(id, grant.subject);
-    if (!escalation || escalation.status !== 'ACCEPTED') {
-      throw new AppError(409, 'ESCALATION_NOT_ACCEPTED', 'Accept the hand-off request before joining the call.');
-    }
+  // An invited expert gets media access only while the session's current hand-off is assigned to them
+  // (waiting for them, in progress, or a late arrival). Entering the room is what marks it ACCEPTED.
+  if (grant.role === 'HUMAN' && !(await findJoinableEscalationForMember(id, grant.subject))) {
+    throw new AppError(409, 'NO_OPEN_HANDOFF', 'There is no open hand-off for you in this demo any more.');
   }
 
   await ensureRoom(session);

@@ -13,21 +13,21 @@ import {
 } from '@metamate/shared';
 import { isCalendarConfigured } from '../integrations/calendarClient.js';
 import { AppError } from '../middleware/errorHandler.js';
+import { isOperatorRequest } from '../middleware/operatorAuth.js';
 import { getSessionContext } from '../storage/conversationStore.js';
-import { findActiveEscalationForMember, getEscalation, listEscalationsForSession, setSessionCalendarEvent } from '../storage/escalationStore.js';
+import { findJoinableEscalationForMember, listEscalationsForSession, setSessionCalendarEvent } from '../storage/escalationStore.js';
 import { findTeamMemberById } from '../storage/teamMemberStore.js';
 import type { EscalationRow } from '../storage/schema.js';
-import { setSessionStatusQuiet } from '../services/agentState.js';
 import { agentSay } from '../services/conversationService.js';
-import { authorizeSessionParticipant, type AuthorizedParticipant } from '../services/demoSessionService.js';
-import { onEscalationResolved } from '../services/demoOrchestratorService.js';
+import { authorizeSessionParticipant, requireSession, type AuthorizedParticipant } from '../services/demoSessionService.js';
+import { handBackFromApi } from '../services/demoOrchestratorService.js';
 import { toEscalation, toTeamMemberSummary } from '../services/dtoMappers.js';
 import {
-  acceptEscalation,
   escalate,
   getHandoffContext,
+  handoffs,
   listSessionEscalations,
-  resolveEscalation,
+  requireEscalation,
   toSessionEscalation,
 } from '../services/escalationService.js';
 import { findNextSlots, scheduleMeeting } from '../services/teamAvailabilityService.js';
@@ -35,10 +35,10 @@ import { bearerToken } from '../utils/authHeader.js';
 import { logger } from '../utils/logger.js';
 
 /**
- * Escalation API. Every endpoint is authorised with the caller's demo join key in
- * `Authorization: Bearer <joinKey>` (the prospect's key, or the expert's invitation key):
- * signature, expiry, session and subject are verified exactly as for joining the call.
- * Join keys never appear in URLs or logs.
+ * Escalation API over Dev B's handoff coordinator. Every endpoint is authorised with the caller's demo
+ * join key in `Authorization: Bearer <joinKey>` (the prospect's key, or the expert's invitation key):
+ * signature, expiry, session and subject are verified exactly as for joining the call. The session's
+ * escalation list also accepts the operator key. Join keys never appear in URLs, bodies or logs.
  */
 export const escalationRoutes = Router();
 
@@ -59,19 +59,13 @@ function requireLiveSession(auth: AuthorizedParticipant): void {
   if (isTerminalSessionStatus(auth.session.status)) throw new AppError(409, 'SESSION_ENDED', 'This demo has already ended.');
 }
 
-async function requireEscalation(id: string): Promise<EscalationRow> {
-  const escalation = await getEscalation(id);
-  if (!escalation) throw new AppError(404, 'ESCALATION_NOT_FOUND', 'This hand-off request was not found.');
-  return escalation;
-}
-
 function requireAssignee(auth: AuthorizedParticipant, escalation: EscalationRow): void {
   if (auth.grant.role !== 'HUMAN' || escalation.assignedTeamMemberId !== auth.grant.subject) {
     throw new AppError(403, 'NOT_ASSIGNEE', 'This hand-off is assigned to someone else.');
   }
 }
 
-/** Runs slow agent work (LLM recap, speech) after the response, so the button never waits on it. */
+/** Runs slow agent work (speech) after the response, so the button never waits on it. */
 function inBackground(sessionId: string, label: string, work: () => Promise<unknown>): void {
   void work().catch((error: unknown) => logger.warn(label, { sessionId, error: errorMessage(error) }));
 }
@@ -83,15 +77,16 @@ const followUpSchema = z.object({ start: z.iso.datetime({ offset: true }) });
 const booking = new Set<string>();
 
 for (const prefix of ['/demo-sessions', '/sessions']) {
-  /** Current and past hand-offs of the session, newest first, with the assignee's public summary. */
+  /** Current and past hand-offs of the session, newest first, with the assignee's public summary (no email). */
   escalationRoutes.get(`${prefix}/:sessionId/escalations`, async (req, res) => {
     const sessionId = parseId(req.params.sessionId);
-    await participant(req, sessionId, ['PROSPECT', 'HUMAN']);
+    if (isOperatorRequest(req)) await requireSession(sessionId);
+    else await participant(req, sessionId, ['PROSPECT', 'HUMAN']);
     const body: ApiSuccessResponse<SessionEscalation[]> = ok(await listSessionEscalations(sessionId));
     res.set('Cache-Control', 'no-store').json(body);
   });
 
-  /** The prospect's "Talk to a human" button. One active hand-off per session (409 ESCALATION_ACTIVE). */
+  /** The prospect's "Talk to a human" button. One hand-off at a time per session (409 ESCALATION_ACTIVE). */
   escalationRoutes.post(`${prefix}/:sessionId/escalate`, async (req, res) => {
     const sessionId = parseId(req.params.sessionId);
     const auth = await participant(req, sessionId, ['PROSPECT']);
@@ -99,20 +94,22 @@ for (const prefix of ['/demo-sessions', '/sessions']) {
     const body = questionSchema.safeParse(req.body);
     if (!body.success) throw new AppError(400, 'INVALID_BODY', 'Tell us briefly what you would like to ask (up to 1000 characters).');
 
+    // The coordinator silences the agent itself for a real live handoff (owner + invitation).
     const outcome = await escalate({ sessionId, question: body.data.question, reason: 'Prospect asked for a human', category: 'HUMAN_REQUESTED' });
-    // Quiet first, so the agent does not answer the prospect while it introduces the expert.
-    if (outcome.kind === 'LIVE_HANDOFF') setSessionStatusQuiet(sessionId, true, outcome.escalation.id);
+    if (outcome.kind === 'ALREADY_ACTIVE') {
+      throw new AppError(409, 'ESCALATION_ACTIVE', 'A teammate has already been requested for this demo.');
+    }
     inBackground(sessionId, 'Agent could not announce the hand-off', () => agentSay(sessionId, outcome.agentMessage));
     const result: ApiSuccessResponse<SessionEscalation> = ok(toSessionEscalation(outcome.escalation, outcome.assignee));
     res.status(201).json(result);
   });
 
-  /** What an invited expert sees before joining: the session, the prospect and their active hand-off. */
+  /** What an invited expert sees before joining: the session, the prospect and the hand-off they can join. */
   escalationRoutes.get(`${prefix}/:sessionId/invitation`, async (req, res) => {
     const sessionId = parseId(req.params.sessionId);
     const auth = await participant(req, sessionId, ['HUMAN']);
     requireLiveSession(auth);
-    const [ctx, escalation] = await Promise.all([getSessionContext(sessionId), findActiveEscalationForMember(sessionId, auth.grant.subject)]);
+    const [ctx, escalation] = await Promise.all([getSessionContext(sessionId), findJoinableEscalationForMember(sessionId, auth.grant.subject)]);
     if (!ctx || !auth.teamMember) throw new AppError(404, 'NOT_FOUND', 'Demo session not found');
     const body: ApiSuccessResponse<ExpertInvitation> = ok({
       session: { id: sessionId, status: auth.session.status },
@@ -163,6 +160,8 @@ for (const prefix of ['/demo-sessions', '/sessions']) {
         agenda: latest ? `Open question from the demo: ${latest.question}` : 'Follow-up product demo',
       });
       await setSessionCalendarEvent(sessionId, event.eventId);
+      // Booked on screen: the agent must not keep asking for a day and time by voice.
+      handoffs.setRescheduleOffer(sessionId, null);
       logger.info('Follow-up booked', { sessionId });
       const body: ApiSuccessResponse<BookFollowUpResponse> = ok({ scheduledFor: slot.toISOString() });
       res.status(201).json(body);
@@ -172,34 +171,40 @@ for (const prefix of ['/demo-sessions', '/sessions']) {
   });
 }
 
-/** The invited expert takes the hand-off. They then join the call through POST /demo-sessions/:id/join. */
+/**
+ * The invited expert confirms they are joining: checks the hand-off is still theirs and open, changes
+ * nothing. The escalation becomes ACCEPTED only when their LiveKit participant actually enters the
+ * room (handoff coordinator); they join through POST /demo-sessions/:id/join.
+ */
 escalationRoutes.post('/escalations/:id/accept', async (req, res) => {
   const escalation = await requireEscalation(parseId(req.params.id));
   const auth = await participant(req, escalation.sessionId, ['HUMAN']);
   requireLiveSession(auth);
   requireAssignee(auth, escalation);
-  const accepted = await acceptEscalation(escalation.id, auth.grant.subject);
+  const joinable = await findJoinableEscalationForMember(escalation.sessionId, auth.grant.subject);
+  if (joinable?.id !== escalation.id) throw new AppError(409, 'ESCALATION_CLOSED', 'This hand-off request is no longer active.');
   const body: ApiSuccessResponse<AcceptEscalationResponse> = ok({
-    escalation: toEscalation(accepted),
+    escalation: toEscalation(joinable),
     assignee: toTeamMemberSummary(auth.teamMember!),
   });
   res.set('Cache-Control', 'no-store').json(body);
 });
 
 /**
- * Ends the hand-off and resumes MetaMate. The assigned expert hands back ("Return to MetaMate");
- * the prospect may cancel while waiting ("Continue with MetaMate"). Idempotent once resolved.
- * The demo and the LiveKit room continue; the expert may stay in the call or leave.
+ * Ends the hand-off and resumes MetaMate: the same idempotent handback as the spoken "MetaMate, continue".
+ * The assigned expert hands back ("Return to MetaMate"); the prospect may cancel while waiting
+ * ("Continue with MetaMate"). Only the first call resumes the agent; repeats return the resolved
+ * escalation. The demo and the LiveKit room continue; the expert may stay in the call or leave.
  */
 escalationRoutes.post('/escalations/:id/resolve', async (req, res) => {
   const escalation = await requireEscalation(parseId(req.params.id));
   const auth = await participant(req, escalation.sessionId, ['PROSPECT', 'HUMAN']);
   requireLiveSession(auth);
   if (auth.grant.role === 'HUMAN') requireAssignee(auth, escalation);
-  const { escalation: resolved, changed } = await resolveEscalation(escalation.id);
-  if (changed) inBackground(escalation.sessionId, 'Agent could not resume after the hand-off', () => onEscalationResolved(escalation.sessionId));
+  await handBackFromApi(escalation.sessionId, escalation.id, auth.grant.role === 'HUMAN' ? 'EXPERT' : 'PROSPECT');
+  const resolved = await requireEscalation(escalation.id);
   const member = resolved.assignedTeamMemberId ? await findTeamMemberById(resolved.assignedTeamMemberId) : null;
-  const body: ApiSuccessResponse<SessionEscalation> = ok(toSessionEscalation(resolved, member));
+  const body: ApiSuccessResponse<SessionEscalation> = ok(toSessionEscalation(resolved, member ?? null));
   res.json(body);
 });
 

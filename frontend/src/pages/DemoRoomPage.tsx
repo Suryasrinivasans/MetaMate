@@ -18,7 +18,7 @@ import { useSessionEvents } from '@/hooks/useSessionEvents'
 import { forgetJoinKey, loadJoinKey } from '@/lib/joinKeyStore'
 import { ApiClientError, isAbortError } from '@/services/apiClient'
 import { endDemoSession, getDemoSession, joinDemoSession, startDemoSession } from '@/services/demoSessionApi'
-import { acceptEscalation, listSessionEscalations, requestEscalation, resolveEscalation } from '@/services/escalationApi'
+import { listSessionEscalations, requestEscalation, resolveEscalation } from '@/services/escalationApi'
 import { getProduct } from '@/services/productApi'
 import type { DemoRoomEntryState } from './DemoRequestPage'
 
@@ -153,14 +153,6 @@ export default function DemoRoomPage() {
     async (escalationId: string) => {
       if (!joinKey) return
       applyEscalation(await resolveEscalation(escalationId, joinKey), true)
-    },
-    [joinKey, applyEscalation],
-  )
-
-  const acceptHandoff = useCallback(
-    async (escalationId: string) => {
-      if (!joinKey) return
-      applyEscalation(await acceptEscalation(escalationId, joinKey), true)
     },
     [joinKey, applyEscalation],
   )
@@ -389,7 +381,7 @@ export default function DemoRoomPage() {
           extraControls={isProspect ? <TalkToHumanButton disabledReason={talkDisabledReason} onRequest={requestHuman} /> : null}
           sidePanel={
             phase.role === 'HUMAN' ? (
-              <ExpertHandoffPanel item={myHandoff} joinKey={joinKey} onAccept={acceptHandoff} onHandBack={resolveHandoff} />
+              <ExpertHandoffPanel item={myHandoff} joinKey={joinKey} onHandBack={resolveHandoff} />
             ) : null
           }
         />

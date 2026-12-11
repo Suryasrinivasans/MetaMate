@@ -96,6 +96,24 @@ export function onRemoteAudio(connection: AgentConnection, handler: AudioTrackHa
   }
 }
 
+export interface ParticipantChangeHandlers {
+  joined: (participant: RemoteParticipant) => void;
+  left: (participant: RemoteParticipant) => void;
+}
+
+/**
+ * Reports remote participants joining and leaving (and those already present, as joined).
+ * Registers once per room connection, so calling it again for the same room is a no-op.
+ */
+const watchedRooms = new WeakSet<Room>();
+export function onParticipantChange(connection: AgentConnection, handlers: ParticipantChangeHandlers): void {
+  if (watchedRooms.has(connection.room)) return;
+  watchedRooms.add(connection.room);
+  connection.room.on(RoomEvent.ParticipantConnected, (participant) => handlers.joined(participant));
+  connection.room.on(RoomEvent.ParticipantDisconnected, (participant) => handlers.left(participant));
+  for (const participant of connection.room.remoteParticipants.values()) handlers.joined(participant);
+}
+
 export async function disconnectAgent(roomName: string): Promise<void> {
   const connection = connections.get(roomName);
   if (!connection) return;

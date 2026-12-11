@@ -1,5 +1,5 @@
-import { and, desc, eq, inArray, lt } from 'drizzle-orm';
-import { ACTIVE_ESCALATION_STATUSES, type EscalationStatus } from '@metamate/shared';
+import { and, desc, eq, inArray } from 'drizzle-orm';
+import type { EscalationStatus } from '@metamate/shared';
 import { db } from './database.js';
 import {
   demoSessions,
@@ -25,32 +25,22 @@ export async function listEscalationsForSession(sessionId: string): Promise<Esca
   return db.select().from(escalations).where(eq(escalations.sessionId, sessionId)).orderBy(desc(escalations.createdAt));
 }
 
-/** The session's in-progress hand-off (REQUESTED / ASSIGNED / ACCEPTED), newest first. */
-export async function findActiveEscalationForSession(sessionId: string): Promise<EscalationRow | undefined> {
-  const [row] = await db
-    .select()
-    .from(escalations)
-    .where(and(eq(escalations.sessionId, sessionId), inArray(escalations.status, [...ACTIVE_ESCALATION_STATUSES])))
-    .orderBy(desc(escalations.createdAt))
-    .limit(1);
-  return row;
-}
+/** Statuses in which the assigned expert may (re)join: waiting for them, in the call, or a late arrival. */
+const JOINABLE_STATUSES: readonly EscalationStatus[] = ['ASSIGNED', 'ACCEPTED', 'UNAVAILABLE'];
 
-/** The in-progress hand-off of this session that is assigned to this team member, if any. */
-export async function findActiveEscalationForMember(sessionId: string, teamMemberId: string): Promise<EscalationRow | undefined> {
-  const [row] = await db
+/**
+ * The hand-off this team member may join: the session's NEWEST escalation, if it is assigned to them and
+ * not resolved. UNAVAILABLE is included so an expert who arrives after the join timeout (invitation still
+ * valid) can still come in; the handoff coordinator decides whether that becomes a late handoff.
+ */
+export async function findJoinableEscalationForMember(sessionId: string, teamMemberId: string): Promise<EscalationRow | undefined> {
+  const [latest] = await db
     .select()
     .from(escalations)
-    .where(
-      and(
-        eq(escalations.sessionId, sessionId),
-        eq(escalations.assignedTeamMemberId, teamMemberId),
-        inArray(escalations.status, [...ACTIVE_ESCALATION_STATUSES]),
-      ),
-    )
+    .where(eq(escalations.sessionId, sessionId))
     .orderBy(desc(escalations.createdAt))
     .limit(1);
-  return row;
+  return latest && latest.assignedTeamMemberId === teamMemberId && JOINABLE_STATUSES.includes(latest.status) ? latest : undefined;
 }
 
 /** Every in-progress hand-off with an assignee (for the operator's invitation console). */
@@ -60,14 +50,6 @@ export async function listAssignedActiveEscalations(): Promise<EscalationRow[]> 
     .from(escalations)
     .where(inArray(escalations.status, ['ASSIGNED', 'ACCEPTED']))
     .orderBy(desc(escalations.createdAt));
-}
-
-/** ASSIGNED escalations created before `before` (not accepted in time). */
-export async function listUnacceptedEscalationsBefore(before: Date): Promise<EscalationRow[]> {
-  return db
-    .select()
-    .from(escalations)
-    .where(and(eq(escalations.status, 'ASSIGNED'), lt(escalations.createdAt, before)));
 }
 
 type EscalationPatch = { status: EscalationStatus; assignedTeamMemberId?: string | null; acceptedAt?: Date; resolvedAt?: Date };
@@ -81,7 +63,7 @@ export async function updateEscalation(id: string, patch: EscalationPatch): Prom
  * Compare-and-set: applies the patch only while the escalation is in one of `from`.
  * Returns undefined when it was not (someone else changed it first), so a transition happens once.
  */
-export async function updateEscalationIfStatus(
+export async function updateEscalationIf(
   id: string,
   from: readonly EscalationStatus[],
   patch: EscalationPatch,

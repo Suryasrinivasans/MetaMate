@@ -17,11 +17,12 @@ export const ESCALATION_CATEGORIES = [
 export type EscalationCategory = (typeof ESCALATION_CATEGORIES)[number];
 
 /**
- * REQUESTED -> ASSIGNED -> ACCEPTED -> RESOLVED
- * REQUESTED -> UNAVAILABLE (no suitable person free; the question is recorded)
- * ASSIGNED  -> UNAVAILABLE (not accepted within ESCALATION_ACCEPT_TIMEOUT_SECONDS)
- * REQUESTED/ASSIGNED -> RESOLVED (the prospect cancelled and continued with MetaMate)
- * RESOLVED and UNAVAILABLE are final.
+ * REQUESTED -> ASSIGNED -> ACCEPTED -> RESOLVED  (ACCEPTED = the expert is really in the LiveKit room)
+ * REQUESTED -> UNAVAILABLE (no suitable person free, or no invitation could be created)
+ * ASSIGNED  -> UNAVAILABLE (the expert did not join within EXPERT_JOIN_TIMEOUT_SECONDS)
+ * UNAVAILABLE -> ACCEPTED  (that expert joined late, while their invitation was still valid)
+ * any open status -> RESOLVED (handed back, cancelled by the prospect, or the demo ended)
+ * RESOLVED is final.
  */
 export const ESCALATION_STATUSES = ['REQUESTED', 'ASSIGNED', 'ACCEPTED', 'RESOLVED', 'UNAVAILABLE'] as const;
 export type EscalationStatus = (typeof ESCALATION_STATUSES)[number];
@@ -51,16 +52,17 @@ export function isActiveEscalationStatus(status: EscalationStatus): boolean {
 }
 
 /**
- * An ASSIGNED escalation that is not accepted within this time becomes UNAVAILABLE (backend timer).
+ * An ASSIGNED expert who has not entered the call within this time is reported as unable to join: the
+ * escalation becomes UNAVAILABLE and MetaMate offers to schedule a call (backend handoff coordinator).
  * Clients may show a countdown from `createdAt`; they must never change state themselves.
  */
-export const ESCALATION_ACCEPT_TIMEOUT_SECONDS = 180;
+export const EXPERT_JOIN_TIMEOUT_SECONDS = 120;
 
 /**
- * If the accepted expert leaves the call without handing back, the backend waits this long for them
- * to rejoin (e.g. a page reload), then resolves the escalation and MetaMate resumes.
+ * If the expert leaves the call without handing back, the backend waits this long for them to rejoin
+ * (e.g. a page reload), then MetaMate says so and resumes.
  */
-export const HUMAN_REJOIN_GRACE_SECONDS = 45;
+export const HUMAN_REJOIN_GRACE_SECONDS = 20;
 
 /** An escalation plus the public summary of whoever it is assigned to (no email). */
 export interface SessionEscalation {
@@ -87,7 +89,10 @@ export interface ExpertInvitation {
   escalation: Escalation | null;
 }
 
-/** POST /api/escalations/:id/accept (HUMAN, the assignee). The expert then joins via /demo-sessions/:id/join. */
+/**
+ * POST /api/escalations/:id/accept (HUMAN, the assignee): confirms the hand-off is still theirs and open;
+ * changes nothing. The expert then joins via /demo-sessions/:id/join; entering the room marks it ACCEPTED.
+ */
 export interface AcceptEscalationResponse {
   escalation: Escalation;
   assignee: TeamMemberSummary;

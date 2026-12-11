@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { environment } from '../config/environment.js';
 import { waitForKokoro } from '../integrations/kokoroClient.js';
 import { prewarmSpeech } from '../integrations/ttsClient.js';
-import { disconnectAgent } from '../integrations/livekitAgentClient.js';
+import { connectAgent, disconnectAgent, getConnection, onParticipantChange } from '../integrations/livekitAgentClient.js';
 import { groqJson } from '../integrations/aiProviderClient.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { BROWSER_PLANNER_SYSTEM, RECAP_SYSTEM } from '../prompts/prompts.js';
@@ -21,16 +21,20 @@ import {
 } from './browserAutomationService.js';
 import { generateAnalytics } from './analyticsService.js';
 import { agentSay, decide, recordUtterance } from './conversationService.js';
-import { escalate, resolveEscalation } from './escalationService.js';
+import { escalate, handoffs, resolveEscalation, setHandoffResumeHandler } from './escalationService.js';
+import { buildResumeLine, createHandback, type HandbackResult, type RecapDeps } from './handback.js';
+import { composeResumeLine, isContinueCue } from './handoffMessages.js';
+import { getEscalation } from '../storage/escalationStore.js';
+import { handleRescheduleReply, rescheduleDeps } from './followUpScheduler.js';
+import { teamMemberIdFromIdentity, type ParticipantInfo } from './handoffCoordinator.js';
 import { learnProduct } from './productLearningService.js';
 import { emitAgentStatus, emitLifecycle, emitSessionError, publish, setStatus } from './sessionHooks.js';
 import { startScreenShare, stopScreenShare } from './screenShareService.js';
 import { startVoice, stopVoice } from './voiceService.js';
 import { findNextSlots, scheduleMeeting } from './teamAvailabilityService.js';
-import { getQuietEscalationId, getSpeaker, isSessionQuiet as isQuiet, setSessionStatusQuiet } from './agentState.js';
+import { getSpeaker, isSessionQuiet as isQuiet, setSessionStatusQuiet } from './agentState.js';
 
 const MAX_BROWSER_STEPS = 5;
-const CONTINUE_CUE = /\bmeta\s?mate\b[\s,.:;-]*(please\s+)?(continue|resume|carry on|go ahead)\b/i;
 
 const plannerSchema = z.object({
   action: z.enum(['click', 'fill', 'navigate', 'scroll', 'go_back', 'done']).catch('done'),
@@ -58,6 +62,37 @@ function toAction(plan: z.infer<typeof plannerSchema>): BrowserAction | null {
   }
 }
 
+/**
+ * Feeds LiveKit join/leave events to the handoff coordinator (the only source of "the expert joined").
+ * Normally reuses the voice/screen-share connection; if neither opened one, the agent connects anyway,
+ * otherwise an expert who really joined would be reported as "couldn't join".
+ */
+async function watchParticipants(sessionId: string, roomName: string): Promise<void> {
+  let connection = getConnection(roomName);
+  if (!connection) {
+    try {
+      connection = await connectAgent(roomName);
+    } catch (error) {
+      logger.warn('Agent room connection unavailable; expert joins cannot be detected', {
+        sessionId,
+        error: error instanceof Error ? error.message.slice(0, 200) : 'unknown',
+      });
+      return;
+    }
+  }
+  const info = (p: { identity: string; name?: string; attributes: Record<string, string> }): ParticipantInfo => ({
+    identity: p.identity,
+    name: p.name ?? null,
+    role: p.attributes?.['role'] ?? null,
+    sessionId: p.attributes?.['sessionId'] ?? null,
+  });
+  const report = (error: unknown) => logger.warn('Participant event handling failed', { sessionId, error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
+  onParticipantChange(connection, {
+    joined: (p) => void handoffs.onParticipantJoined(sessionId, info(p)).catch(report),
+    left: (p) => void handoffs.onParticipantLeft(sessionId, info(p)).catch(report),
+  });
+}
+
 async function idleIfSilent(sessionId: string): Promise<void> {
   if (!getSpeaker(sessionId)) await emitAgentStatus(sessionId, 'IDLE');
 }
@@ -77,12 +112,14 @@ export async function startAgent(sessionId: string): Promise<void> {
           await handleProspectText(sessionId, text);
         },
         onHuman: async (text, participant) => {
-          await handleHumanUtterance(sessionId, text, participant.attributes?.['teamMemberId'] || null, participant.name || null);
+          await handleHumanUtterance(sessionId, text, teamMemberIdFromIdentity(participant.identity), participant.name || null);
         },
       });
     } catch (error) {
       logger.warn('Voice unavailable; continuing with text only', { sessionId, error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
     }
+    // Expert join detection needs only the agent's room connection (screen share also opens it), not voice.
+    await watchParticipants(sessionId, ctx.session.roomName);
   }
   await agentSay(sessionId, greetingText(ctx.prospect.name, ctx.product.name));
   await idleIfSilent(sessionId);
@@ -91,6 +128,7 @@ export async function startAgent(sessionId: string): Promise<void> {
 /** Safe to call twice. */
 export async function stopAgent(sessionId: string): Promise<void> {
   await stopVoice(sessionId);
+  handoffs.clearSession(sessionId);
   setSessionStatusQuiet(sessionId, false);
 }
 
@@ -151,6 +189,20 @@ export async function handleProspectMessage(sessionId: string, text: string): Pr
     return { reply: '', intent: 'HANDOFF_QUIET' };
   }
 
+  // After "nobody could join", the next reply may be a day and time for a call with the expert.
+  const offer = handoffs.getRescheduleOffer(sessionId);
+  if (offer) {
+    const result = await handleRescheduleReply(sessionId, text, offer, rescheduleDeps);
+    handoffs.setRescheduleOffer(sessionId, result.handled && !result.done ? { ...offer, attempts: result.attempts } : null);
+    if (result.handled) {
+      const ctx = await getSessionContext(sessionId);
+      await recordUtterance(sessionId, 'PROSPECT', text.trim().slice(0, 1000), ctx?.prospect.name ?? null);
+      await agentSay(sessionId, result.reply);
+      await idleIfSilent(sessionId);
+      return { reply: result.reply, intent: 'SCHEDULE' };
+    }
+  }
+
   const currentPage = hasBrowser(sessionId)
     ? await observe(sessionId).then((o) => `${o.title} (${o.url})`).catch(() => 'unknown')
     : 'no browser open';
@@ -169,20 +221,15 @@ export async function handleProspectMessage(sessionId: string, text: string): Pr
   let reply = decision.reply;
   switch (decision.intent) {
     case 'ESCALATE': {
-      try {
-        const outcome = await escalate({
-          sessionId,
-          question: text,
-          reason: decision.escalation?.reason || 'Requires a human',
-          category: decision.escalation?.category ?? 'UNKNOWN_ANSWER',
-        });
-        reply = outcome.agentMessage;
-        // Only a real live handoff silences the agent; a booked follow-up does not.
-        if (outcome.kind === 'LIVE_HANDOFF') setSessionStatusQuiet(sessionId, true, outcome.escalation.id);
-      } catch (error) {
-        if (!(error instanceof AppError) || error.code !== 'ESCALATION_ACTIVE') throw error;
-        reply = "I've already asked a teammate to join us; they'll be with you shortly.";
-      }
+      const outcome = await escalate({
+        sessionId,
+        question: text,
+        reason: decision.escalation?.reason || 'Requires a human',
+        category: decision.escalation?.category ?? 'UNKNOWN_ANSWER',
+      });
+      // The coordinator silences the agent only for a real live handoff (owner + invitation); a follow-up
+      // does not. ALREADY_ACTIVE returns '' so nothing is said twice.
+      reply = outcome.agentMessage;
       break;
     }
     case 'SHOW':
@@ -282,58 +329,97 @@ async function scheduleFollowUp(sessionId: string, fallbackReply: string): Promi
   }
 }
 
-// ---- Handoff state (Phase 3 hooks: Dev A calls these from LiveKit participant events / STT) ----
+// ---- Handback (Phase 3): one idempotent path for the spoken cue, the API and recovery ----
 
-/** A human joined the call: the agent stays present but quiet. */
-export async function onHumanJoined(sessionId: string): Promise<void> {
-  setSessionStatusQuiet(sessionId, true, getQuietEscalationId(sessionId) ?? undefined);
-}
-
-/** The human left or the escalation was resolved: resume with a one-line recap. */
-export async function onEscalationResolved(sessionId: string): Promise<string | null> {
-  if (!isQuiet(sessionId)) return null;
-  setSessionStatusQuiet(sessionId, false);
-  await setStatus(sessionId, 'IN_PROGRESS');
-  let recap = "Thanks, let's continue.";
-  try {
-    const lines = (await listMessages(sessionId)).slice(-10).map((m) => `${m.speaker}: ${m.text}`).join('\n');
-    const out = await groqJson<{ recap?: string }>([
+const recapDeps: RecapDeps = {
+  escalationStartedAt: async (escalationId) => (await getEscalation(escalationId))?.createdAt ?? null,
+  lines: async (sessionId) => (await listMessages(sessionId)).map((m) => ({ speaker: m.speaker, text: m.text, createdAt: m.createdAt })),
+  async summarise({ expertName, transcript }) {
+    const out = await groqJson<{ recap?: unknown }>([
       { role: 'system', content: RECAP_SYSTEM },
-      { role: 'user', content: `<prospect>${lines}</prospect>` },
+      { role: 'user', content: `Teammate: ${expertName ?? 'a teammate'}\n<transcript>\n${transcript}\n</transcript>` },
     ]);
-    if (out.recap?.trim()) recap = out.recap.trim();
-  } catch {
-    /* keep the default recap */
-  }
-  await agentSay(sessionId, `${recap} Let's carry on with the demo.`);
-  await idleIfSilent(sessionId);
-  return recap;
-}
+    return typeof out.recap === 'string' ? out.recap : '';
+  },
+  pageTitle: async (sessionId) => (hasBrowser(sessionId) ? (await getBrowserState(sessionId)).pageTitle : null),
+};
 
 /**
- * A teammate spoke. If it contains the cue ("MetaMate, continue") and the agent is quiet, resume.
- * Returns true if the agent resumed.
+ * Handbacks requested over HTTP: the recap is spoken in the background so the request returns as soon
+ * as the escalation is resolved (speech can take several seconds). `cancelled` = the prospect withdrew
+ * the request before the expert joined, so there is nothing to thank them for or recap.
+ */
+const apiHandbacks = new Map<string, { cancelled: boolean }>();
+
+/** Returns control to the agent. Resumes the walkthrough from the current screen (no navigation). */
+export const handBack = createHandback({
+  coordinator: handoffs,
+  resolve: async (escalationId) => ({ changed: (await resolveEscalation(escalationId)).changed }),
+  async resume(sessionId, { escalationId, expertName, leadIn }) {
+    setSessionStatusQuiet(sessionId, false);
+    await setStatus(sessionId, 'IN_PROGRESS');
+    const viaApi = apiHandbacks.get(escalationId);
+    apiHandbacks.delete(escalationId);
+    const speak = async () => {
+      const line = viaApi?.cancelled
+        ? composeResumeLine('No problem, we can carry on without waiting.', await recapDeps.pageTitle(sessionId).catch(() => null))
+        : await buildResumeLine(sessionId, { escalationId, expertName }, recapDeps);
+      await agentSay(sessionId, leadIn ? `${leadIn} ${line}` : line);
+      await idleIfSilent(sessionId);
+    };
+    if (!viaApi) return speak();
+    void speak().catch((error: unknown) =>
+      logger.warn('Resume line failed', { sessionId, error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' }),
+    );
+  },
+});
+
+/**
+ * POST /escalations/:id/resolve (the route has already authorised the caller). Idempotent; returns
+ * once the escalation is resolved and the agent unmuted, while the resume line is still being spoken.
+ */
+export async function handBackFromApi(sessionId: string, escalationId: string, by: 'EXPERT' | 'PROSPECT'): Promise<HandbackResult> {
+  const active = handoffs.get(sessionId);
+  const cancelled = by === 'PROSPECT' && active?.escalationId === escalationId && active.phase === 'WAITING_FOR_EXPERT';
+  apiHandbacks.set(escalationId, { cancelled });
+  try {
+    return await handBack(sessionId, { escalationId, actor: { kind: 'API' } });
+  } finally {
+    apiHandbacks.delete(escalationId);
+  }
+}
+
+/** Hands the active handoff back to the agent (recovery, tests). Idempotent. */
+export async function onEscalationResolved(sessionId: string): Promise<HandbackResult> {
+  const result = await handBack(sessionId, { actor: { kind: 'SYSTEM' } });
+  // Never leave the agent silenced without a live handoff behind it.
+  if (!handoffs.get(sessionId) && isQuiet(sessionId)) setSessionStatusQuiet(sessionId, false);
+  return result;
+}
+
+// The expert left and did not come back: say so, then resume exactly like a handback.
+setHandoffResumeHandler(async (sessionId, escalationId, line) => {
+  await handBack(sessionId, { escalationId, actor: { kind: 'SYSTEM' }, leadIn: line });
+});
+
+/**
+ * A teammate spoke (recorded either way). "MetaMate, continue" from the ASSIGNED expert of the active
+ * handoff hands control back; from anyone else it changes nothing. Returns true if the agent resumed.
  */
 export async function handleHumanUtterance(sessionId: string, text: string, teamMemberId: string | null, name: string | null): Promise<boolean> {
-  await recordUtterance(sessionId, 'HUMAN', text.trim().slice(0, 1000), name, teamMemberId ?? undefined);
-  if (isQuiet(sessionId) && CONTINUE_CUE.test(text)) {
-    // The spoken hand-back closes the escalation too, so every screen shows the same state.
-    const escalationId = getQuietEscalationId(sessionId);
-    if (escalationId) {
-      await resolveEscalation(escalationId).catch((error: unknown) =>
-        logger.warn('Could not resolve escalation on spoken hand-back', { sessionId, error: error instanceof Error ? error.message : String(error) }),
-      );
-    }
-    await onEscalationResolved(sessionId);
-    return true;
-  }
-  return false;
+  // A failed transcript write (e.g. the member row was removed mid-call) must not swallow the cue.
+  await recordUtterance(sessionId, 'HUMAN', text.trim().slice(0, 1000), name, teamMemberId ?? undefined).catch((error: unknown) =>
+    logger.warn('Could not record teammate line', { sessionId, error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' }),
+  );
+  if (!isContinueCue(text)) return false;
+  return (await handBack(sessionId, { actor: { kind: 'CUE', teamMemberId } })).resumed;
 }
 
 async function cleanupResources(sessionId: string, roomName?: string): Promise<void> {
   await stopScreenShare(sessionId).catch(() => undefined);
   if (roomName) await disconnectAgent(roomName).catch(() => undefined);
   await stopBrowserSession(sessionId).catch(() => undefined);
+  handoffs.clearSession(sessionId);
   setSessionStatusQuiet(sessionId, false);
 }
 

@@ -150,7 +150,7 @@ All tokens: one room, `roomJoin`, subscribe + data; never `roomAdmin`/`roomCreat
 - `createAgentConnection(sessionId)` → `LiveKitConnection` for the AI agent (session must be READY / IN_PROGRESS / ESCALATING).
 - `createHumanInvitation(sessionId, teamMemberId, ttlSeconds?)` → `{ inviteUrl, expiresAt, teamMemberName }` for an invited expert (escalation accept / notification flow). `inviteUrl` = `<frontend>/join/<sessionId>#invite=<joinKey>`: the key is only in the `#fragment`; the `/join` page moves it into tab storage and strips it from the URL. Default lifetime 30 min. On join the backend re-checks signature, expiry, session and that the team member still exists. Send the link only to that person. (`issueHumanJoinKey` is the lower-level signer.) Local testing without escalation: `npm run dev:invite -w @metamate/backend -- <sessionId> [teamMemberId]` prints a link.
 - `authorizeSessionParticipant(sessionId, joinKey, roles)` → `{ grant, session, teamMember }`: the one participant check used by the join endpoint, every escalation endpoint and the WebSocket. Every failure is the same 401 `INVALID_JOIN_KEY`.
-- **HUMAN join rule (Phase 3):** `POST /:id/join` with a HUMAN key returns a LiveKit token **only** if that expert has an `ACCEPTED` escalation in this session (else 409 `ESCALATION_NOT_ACCEPTED`). Accepting and joining are separate steps. HUMAN keys can never end the demo (403).
+- **HUMAN join rule (Phase 3):** `POST /:id/join` with a HUMAN key returns a LiveKit token **only** if the session's newest escalation is assigned to that expert and is `ASSIGNED`, `ACCEPTED` or `UNAVAILABLE` (a late arrival after the join timeout); else 409 `NO_OPEN_HANDOFF`. Entering the room is what marks the escalation `ACCEPTED` (handoff coordinator). HUMAN keys can never end the demo (403).
 - `transitionDemoSessionStatus(sessionId, to, extra?)` → state-machine-checked, compare-and-set status change (409 if not allowed).
 - `completeDemoSession(sessionId)` / `failDemoSession(sessionId, reason)` → end from the backend, with room cleanup and end handlers.
 - `onDemoSessionEnded(handler)` → register cleanup (close the browser, disconnect the agent, generate analytics). Called once per session.
@@ -191,7 +191,9 @@ CREATED -> INITIALIZING -> READY -> IN_PROGRESS <-> ESCALATING
 
 ## Escalation API (Live, Phase 3)
 
-**Authorisation.** Every escalation endpoint takes the caller's demo join key as `Authorization: Bearer <joinKey>` (GETs need no body; nothing secret goes in a URL; the request logger never logs headers). The key is checked exactly like `/join`: signature, expiry, session, subject. Which key may do what:
+**Engine.** Dev B's `handoffCoordinator` (one live handoff per session, in memory) owns the escalation lifecycle: owner selection, invitation, expert notification, join timeout, presence and the disconnect grace. `handBack` (`demoOrchestratorService`) is the single idempotent way back to the agent, used by the spoken cue, the API and recovery. The routes below are Dev A's authorised HTTP surface over it.
+
+**Authorisation.** Every escalation endpoint takes the caller's demo join key as `Authorization: Bearer <joinKey>` (GETs need no body; nothing secret goes in a URL; the request logger never logs headers). The key is checked exactly like `/join`: signature, expiry, session, subject. The escalation list also accepts the operator key (see Operator endpoints), for the `dev:invite` fallback. Which key may do what:
 
 | Action | PROSPECT key | HUMAN key |
 |--------|--------------|-----------|
@@ -202,17 +204,18 @@ CREATED -> INITIALIZING -> READY -> IN_PROGRESS <-> ESCALATING
 | Follow-up scheduling | yes | no |
 
 **Rules (backend-enforced).**
-- One active (`REQUESTED`/`ASSIGNED`/`ACCEPTED`) escalation per session: another request gets 409 `ESCALATION_ACTIVE` (DB check plus an in-process lock, so concurrent clicks create one row). The AI path gets the same guard and says a teammate is already on the way.
+- One live handoff per session (the coordinator serialises each session's work): another request while one is in progress gets 409 `ESCALATION_ACTIVE` over HTTP; on the AI path `escalate()` returns `ALREADY_ACTIVE` and the agent says nothing twice.
 - `/escalate` needs a started demo (`IN_PROGRESS`/`ESCALATING`), else 409 `SESSION_NOT_IN_PROGRESS`; an ended session gives 409 `SESSION_ENDED` on every write.
-- Transitions are compare-and-set, so each one happens once: accept `ASSIGNED → ACCEPTED` (repeat = no-op, for rejoin); resolve from any active status (repeat = no-op); `UNAVAILABLE`/`RESOLVED` are final.
-- **Accept timeout:** `ASSIGNED` for more than `ESCALATION_ACCEPT_TIMEOUT_SECONDS` (180 s) becomes `UNAVAILABLE`; the session returns to `IN_PROGRESS`, the agent stops being quiet and says the expert couldn't join. A DB sweep every 5 s does this, so it also survives a backend restart.
-- **Expert left without handing back:** after `HUMAN_REJOIN_GRACE_SECONDS` (45 s; time to reload) the escalation is resolved and MetaMate resumes.
-- **Session ended:** any in-progress escalation is closed (`RESOLVED`).
-- Resolve responds at once; the agent's spoken recap (`onEscalationResolved`, LLM + TTS) runs afterwards. The expert may stay in the call after handing back. The room and the session are untouched.
+- Transitions are compare-and-set, so each one happens once. `ACCEPTED` = the assigned expert's LiveKit participant (`human-<id>`, token attributes `role=HUMAN` and this `sessionId`) entered the room; `POST /accept` changes nothing. Resolve works from any open status (repeat = no-op); `RESOLVED` is final.
+- **Join timeout:** an expert who has not entered the room within `EXPERT_JOIN_TIMEOUT_SECONDS` (120 s) is reported as unable to join: `UNAVAILABLE`, session back to `IN_PROGRESS`, the agent stops being quiet and offers to schedule a call. If that expert still arrives while the invitation is valid and no newer escalation exists, it becomes `ACCEPTED` and the agent hands over (late join).
+- **Expert left without handing back:** after `HUMAN_REJOIN_GRACE_SECONDS` (20 s; time to reload) MetaMate says so, the escalation is resolved and MetaMate resumes.
+- **Session ended:** any in-progress escalation is closed (`RESOLVED`) and the coordinator forgets the session (`escalationCleanupService`, on the terminal session event).
+- **Restart:** coordinator state is in memory; a backend restart mid-handoff loses it, like the agent and browser. Use `recoverStaleSessions` (INTEGRATIONS.md).
+- Resolve responds once the escalation is resolved and the agent unmuted; the spoken recap (LLM + TTS) is still being said. A prospect cancel before the expert joined gets a plain "carry on" line instead of a recap. The expert may stay in the call after handing back. The room and the session are untouched.
 
-**Expert invitation flow.** No notification provider is configured, so the link reaches the expert through the operator console (`/team`, `GET /api/team-members/invitations`), which signs a fresh `createHumanInvitation` link for each `ASSIGNED`/`ACCEPTED` escalation of a running demo. The link is `/join/<sessionId>#invite=<joinKey>`, the key is in the fragment and the page strips it. Then: `GET /demo-sessions/:id/invitation` (preview: expert, product, prospect, question) → **Accept and join** → `POST /escalations/:id/accept` → `POST /demo-sessions/:id/join` → the same LiveKit room as the prospect, identity `human-<teamMemberId>`, role `HUMAN`.
+**Expert invitation flow.** The coordinator creates the invitation and `expertNotificationService` sends it as a Google Calendar "join now" event to the expert only (see INTEGRATIONS.md; test addresses are skipped). The operator console (`/team`, `GET /api/team-members/invitations`) can also sign a fresh `createHumanInvitation` link for each `ASSIGNED`/`ACCEPTED` escalation of a running demo. The link is `/join/<sessionId>#invite=<joinKey>`, the key is in the fragment and the page strips it. Then: `GET /demo-sessions/:id/invitation` (preview: expert, product, prospect, question) → **Accept and join** → `POST /escalations/:id/accept` (pre-flight: still theirs and open) → `POST /demo-sessions/:id/join` → the same LiveKit room as the prospect, identity `human-<teamMemberId>`, role `HUMAN` → the coordinator sees them and marks `ACCEPTED`.
 
-**Follow-up scheduling.** `GET /follow-up` returns `{ available, booked, slots }` from Google Calendar free/busy (`available=false` when no calendar is configured). `POST` books one of the currently offered slots only (else 409 `SLOT_UNAVAILABLE`), once per session (409 `FOLLOW_UP_EXISTS`). Note that `escalate()` already books the first free slot itself when nobody is available, so `booked` is usually already `true` in that case.
+**Follow-up scheduling.** `GET /follow-up` returns `{ available, booked, slots }` from Google Calendar free/busy (`available=false` when no calendar is configured). `POST` books one of the currently offered slots only (else 409 `SLOT_UNAVAILABLE`), once per session (409 `FOLLOW_UP_EXISTS`). When nobody can join, the agent also offers by voice to schedule a call (Dev B's `followUpScheduler`, which books only a time the prospect names). Booking here withdraws that spoken offer.
 
 **Operator endpoints** (`/api/team-members/*`): `Authorization: Bearer <OPERATOR_API_KEY>` when that variable is set. When it is unset they are open in development and **disabled (503) in production**. This is not user authentication; replace it before a real deployment.
 
@@ -235,24 +238,24 @@ CREATED -> INITIALIZING -> READY -> IN_PROGRESS <-> ESCALATING
 | `conversation:message` | `ConversationMessage` | Dev B | (no transcript panel yet) |
 | `escalation:requested` | `EscalationEventPayload` | Dev B `escalate` | Banner |
 | `escalation:assigned` | `EscalationAssignedPayload` (assignee without email) | Dev B `escalate` | Banner (expert name and role) |
-| `escalation:accepted` | `EscalationEventPayload` | `acceptEscalation` | Banner, expert panel |
-| `escalation:resolved` | `EscalationEventPayload` | `resolveEscalation` (handback, prospect cancel, spoken "MetaMate, continue", grace timeout) | Banner ("resuming"), expert panel |
-| `escalation:unavailable` | `EscalationEventPayload` | `escalate` (nobody available), accept timeout | Banner (continue or schedule) |
-| `human:joined/left` | `HumanParticipantPayload` | Dev A `humanPresenceService`, from the **LiveKit server participant list** (polled every 2 s while a hand-off is open, and immediately on the agent room's participant events); experts are recognised by the token's `role=HUMAN` attribute | Orchestrator (quiet / resume), audit trail |
+| `escalation:accepted` | `EscalationEventPayload` | `acceptEscalation`, when the expert enters the room (coordinator) | Banner, expert panel |
+| `escalation:resolved` | `EscalationEventPayload` | `resolveEscalation` via `handBack` (API handback, prospect cancel, spoken "MetaMate, continue", grace timeout) or session end | Banner ("resuming"), expert panel |
+| `escalation:unavailable` | `EscalationEventPayload` | coordinator `markUnavailable` (nobody available, invitation failed, join timeout) | Banner (continue or schedule) |
+| `human:joined/left` | `HumanParticipantPayload` | Dev B `handoffCoordinator`, from the agent's LiveKit room participant events (`watchParticipants`; the agent connects for this even if voice and screen share failed); experts are recognised by the token's `role=HUMAN` and `sessionId` attributes | Audit trail (the banner reads LiveKit directly) |
 | `analytics:generating/ready` | `{}` / `AnalyticsReadyPayload` | Dev B | Analytics page (trophy) |
 
-**Frontend state mapping** (`hooks/useMeetingState.ts`, `components/meeting/EscalationBanner.tsx`). There is one connection per meeting page (StrictMode-safe). On every (re)subscription the client re-fetches `GET /demo-sessions/:id` and `/escalations`. Merges are monotonic: the newer `session.updatedAt` wins, and escalation status only moves forward. So stale REST responses, duplicates and out-of-order events can't move the UI backwards.
+**Frontend state mapping** (`hooks/useMeetingState.ts`, `components/meeting/EscalationBanner.tsx`). There is one connection per meeting page (StrictMode-safe). On every (re)subscription the client re-fetches `GET /demo-sessions/:id` and `/escalations`. Merges are monotonic: the newer `session.updatedAt` wins, and escalation status only moves forward (`REQUESTED < ASSIGNED < UNAVAILABLE < ACCEPTED < RESOLVED`; `UNAVAILABLE → ACCEPTED` is a late join). So stale REST responses, duplicates and out-of-order events can't move the UI backwards.
 
 | Backend state | Prospect banner |
 |---------------|-----------------|
 | `REQUESTED` | Finding the right teammate |
-| `ASSIGNED` (+ `escalation:assigned` assignee) | Connecting you with *name (role)*: waiting, countdown from `createdAt` + 180 s (display only) |
-| `ACCEPTED`, expert **not** in the LiveKit room | *Name* accepted and is joining |
+| `ASSIGNED` (+ `escalation:assigned` assignee) | Connecting you with *name (role)*: waiting, countdown from `createdAt` + 120 s (display only) |
+| `ACCEPTED`, expert **not** in the LiveKit room (dropped out, or our view lags) | Waiting for *name* to (re)connect |
 | `ACCEPTED` and LiveKit participant `human-<assignedTeamMemberId>` present | *Name* has joined the call · MetaMate is listening |
 | `UNAVAILABLE` | Expert unavailable — continue or schedule |
 | `RESOLVED` (live event) | MetaMate is resuming the demo (8 s) |
 
-"MetaMate is listening" is truthful because the backend keeps the agent quiet from assignment until resolve (`agentState`, set on `LIVE_HANDOFF`, re-asserted on `human:joined`).
+"MetaMate is listening" is truthful because the coordinator keeps the agent quiet from a real invitation (`LIVE_HANDOFF`) until handback or the join timeout (`agentState`).
 
 ## Integration boundaries
 **Dev A provides:** the session lifecycle and status transitions, session IDs and LiveKit room names, authorised participant join (`JoinDemoSessionResponse`, LiveKit tokens with a `ParticipantRole`), the WebSocket infrastructure (a `publishSessionEvent`-style emitter for Dev B), and the product, prospect and team-member data.
@@ -274,7 +277,7 @@ Types aren't checked at runtime. The backend validates request bodies with **zod
 ## Pending decisions
 1. ~~Join-key mechanism~~: **decided**, signed grant (DECISIONS #16), see Demo sessions API.
 2. All **Proposed** rows above (Dev B sign-off).
-3. ~~`human:joined/left` producer~~: **decided**, Dev A `humanPresenceService` (LiveKit server participant list).
+3. ~~`human:joined/left` producer~~: **decided**, Dev B `handoffCoordinator` fed by the agent's LiveKit room events (Dev A's polling presence service was removed in the Phase 3 merge, DECISIONS #23).
 4. ~~Escalation accept authorisation~~: **decided**, the HUMAN join key (signed grant, DECISIONS #16) as a Bearer token plus an assignee check. No `join_key_hash` migration was needed.
-6. **Notification channel** for expert invitations (email or Slack). Until then the operator console hands out the link.
+6. ~~Notification channel~~: **decided**, Google Calendar invite to the expert (Dev B `expertNotificationService`); the operator console stays as a fallback.
 5. **Validation error details** in `ApiErrorResponse` (only if forms need per-field errors).

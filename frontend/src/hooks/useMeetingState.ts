@@ -16,13 +16,14 @@ import {
  * WebSocket events. Merges are monotonic, so a stale REST response or a late/duplicate event can never
  * move state backwards:
  *  - session: the copy with the newer `updatedAt` wins;
- *  - escalation: status only moves forward (REQUESTED < ASSIGNED < ACCEPTED < RESOLVED/UNAVAILABLE).
+ *  - escalation: status only moves forward (REQUESTED < ASSIGNED < UNAVAILABLE < ACCEPTED < RESOLVED;
+ *    UNAVAILABLE -> ACCEPTED is an expert joining after the timeout, RESOLVED is final).
  * Media participation (who is actually in the call) is NOT here: it comes from LiveKit.
  */
 
 const RESUMING_BANNER_MS = 8_000
 
-const STATUS_RANK: Record<EscalationStatus, number> = { REQUESTED: 0, ASSIGNED: 1, ACCEPTED: 2, RESOLVED: 3, UNAVAILABLE: 3 }
+const STATUS_RANK: Record<EscalationStatus, number> = { REQUESTED: 0, ASSIGNED: 1, UNAVAILABLE: 2, ACCEPTED: 3, RESOLVED: 4 }
 
 export interface MeetingState {
   session: DemoSession | null
@@ -53,7 +54,6 @@ function mergeEscalation(
   const knownAssignee = assignee ?? current?.assignee ?? null
   if (!current) return { escalation, assignee: knownAssignee }
   const newer = STATUS_RANK[escalation.status] > STATUS_RANK[current.escalation.status]
-  // Same rank: keep the first final state (the backend only ever writes one of RESOLVED/UNAVAILABLE).
   const sameButFresher = escalation.status === current.escalation.status
   return { escalation: newer || sameButFresher ? escalation : current.escalation, assignee: knownAssignee }
 }

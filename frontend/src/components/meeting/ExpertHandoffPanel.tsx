@@ -8,8 +8,6 @@ interface ExpertHandoffPanelProps {
   /** Newest escalation assigned to this expert in this session, or null. */
   item: SessionEscalation | null
   joinKey: string
-  /** POST /escalations/:id/accept (a new request while already in the call). */
-  onAccept: (escalationId: string) => Promise<void>
   /** POST /escalations/:id/resolve: "Return to MetaMate". */
   onHandBack: (escalationId: string) => Promise<void>
 }
@@ -19,9 +17,11 @@ type Briefing = { kind: 'idle' } | { kind: 'loading' } | { kind: 'error'; messag
 /**
  * The invited expert's controls: the prospect's question, the AI briefing, and the hand-back button.
  * Every state shown is the backend escalation status; the agent is resumed by the backend, never here.
+ * There is no "accept" here: being in the call is what accepts a hand-off (the backend sees the expert
+ * in the LiveKit room and marks it ACCEPTED).
  */
-export default function ExpertHandoffPanel({ item, joinKey, onAccept, onHandBack }: ExpertHandoffPanelProps) {
-  const [busy, setBusy] = useState<'accept' | 'handback' | null>(null)
+export default function ExpertHandoffPanel({ item, joinKey, onHandBack }: ExpertHandoffPanelProps) {
+  const [busy, setBusy] = useState<'handback' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [briefing, setBriefing] = useState<Briefing>({ kind: 'idle' })
   const [showBriefing, setShowBriefing] = useState(false)
@@ -48,7 +48,7 @@ export default function ExpertHandoffPanel({ item, joinKey, onAccept, onHandBack
     // briefing.kind is deliberately not a dependency: the load sets it, which must not abort the request.
   }, [showBriefing, escalationId, joinKey])
 
-  async function run(kind: 'accept' | 'handback', action: () => Promise<void>) {
+  async function run(kind: 'handback', action: () => Promise<void>) {
     if (busy) return
     setBusy(kind)
     setError(null)
@@ -76,18 +76,16 @@ export default function ExpertHandoffPanel({ item, joinKey, onAccept, onHandBack
     <section aria-labelledby="handoff-heading" className="space-y-2 rounded-lg border p-3 text-sm">
       <h2 id="handoff-heading" className="font-medium">
         {status === 'ACCEPTED' && 'You are handling this question'}
-        {status === 'ASSIGNED' && 'New hand-off request'}
+        {status === 'ASSIGNED' && 'Taking over from MetaMate…'}
         {status === 'REQUESTED' && 'Hand-off requested'}
         {status === 'RESOLVED' && 'Handed back to MetaMate'}
-        {status === 'UNAVAILABLE' && 'This request timed out'}
+        {status === 'UNAVAILABLE' && 'Taking over (you joined after the timeout)…'}
       </h2>
       <blockquote className="border-l-2 pl-2 italic">{escalation.question}</blockquote>
       {escalation.reason && <p className="text-muted-foreground">Why: {escalation.reason}</p>}
 
-      {status === 'ASSIGNED' && (
-        <Button size="sm" onClick={() => void run('accept', () => onAccept(escalation.id))} disabled={busy !== null}>
-          {busy === 'accept' ? 'Accepting…' : 'Take over from MetaMate'}
-        </Button>
+      {(status === 'ASSIGNED' || status === 'UNAVAILABLE') && (
+        <p className="text-muted-foreground">Connecting you as the expert. MetaMate goes quiet as soon as the call sees you.</p>
       )}
       {(status === 'ACCEPTED' || status === 'ASSIGNED') && (
         <Button
