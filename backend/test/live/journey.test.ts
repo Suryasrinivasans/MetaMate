@@ -8,7 +8,7 @@ import { listMessages } from '../../src/storage/conversationStore.js';
 import { getAnalytics } from '../../src/storage/analyticsStore.js';
 import { listEvents } from '../../src/storage/sessionEventStore.js';
 import { isSessionQuiet } from '../../src/services/agentState.js';
-import { endDemo, handBack, handleHumanUtterance, onEscalationResolved, handleProspectText, startDemo } from '../../src/services/demoOrchestratorService.js';
+import { endDemo, handBack, handleHumanUtterance, onEscalationResolved, handleProspectText, startDemo, setTourEnabledOverride } from '../../src/services/demoOrchestratorService.js';
 import { escalate, getHandoffContext, handoffs } from '../../src/services/escalationService.js';
 import { listEscalationsForSession } from '../../src/storage/escalationStore.js';
 import { getBrowserState } from '../../src/services/browserAutomationService.js';
@@ -22,6 +22,7 @@ describe('live journey (text turns)', { skip: !LIVE_READY && 'provider keys not 
   let availability: Awaited<ReturnType<typeof snapshotAvailability>>;
 
   before(async () => {
+    setTourEnabledOverride(false); // these suites drive the conversation turn by turn
     // MOCKED TTS (fixture tone): the journey validates logic, not a TTS provider, and must not spend TTS quota.
     resetTtsState();
     const tone = async (): Promise<{ pcm: Int16Array; sampleRate: number }> => ({ pcm: new Int16Array(24000), sampleRate: 24000 });

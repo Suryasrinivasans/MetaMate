@@ -117,6 +117,20 @@ function safeHost(url: string): string {
   }
 }
 
+/**
+ * Identity-provider hosts that login redirects and popups may reach (Google SSO). Allowed only at the
+ * network level so sign-in works; the AI's own navigate/click actions stay limited to product hosts.
+ */
+export const SSO_PROVIDER_HOSTS = [
+  'accounts.google.com',
+  'accounts.youtube.com',
+  'login.microsoftonline.com',
+  'login.microsoft.com',
+  'login.live.com',
+  'account.live.com',
+  'login.windows.net',
+];
+
 export function isAllowedUrl(url: string, allowedHosts: string[]): boolean {
   try {
     const parsed = new URL(url);
@@ -185,7 +199,16 @@ export async function openBrowser(
     // Context-level route: also covers popups/new tabs and survives a page being replaced.
     await context.route('**/*', (route) => {
       const request = route.request();
-      if (request.isNavigationRequest() && !isAllowedUrl(request.url(), allowedHosts)) {
+      // Only top-level page navigations are restricted. Embedded frames (bot checks such as Cloudflare
+      // Turnstile, maps, videos) must load for the page to work; the agent never acts inside them.
+      const isTopLevel = (() => {
+        try {
+          return request.frame().parentFrame() === null;
+        } catch {
+          return true; // Service-worker requests have no frame: treat as top level (strict).
+        }
+      })();
+      if (request.isNavigationRequest() && isTopLevel && !isAllowedUrl(request.url(), [...allowedHosts, ...SSO_PROVIDER_HOSTS])) {
         logger.warn('Blocked navigation outside allowed domains', { host: safeHost(request.url()) });
         return route.abort('blockedbyclient');
       }
@@ -382,21 +405,172 @@ export async function screenshot(key: string): Promise<Buffer> {
  * Logs in with the product's test account. Heuristic form fill: finds the password field and the
  * first visible text/email input. Credentials are passed in memory only and never logged.
  */
-export async function login(key: string, username: string, password: string): Promise<boolean> {
-  const { page } = await getActive(key);
+/** One SSO identity provider: how to recognise its button and pages, and how to get through its screens. */
+interface SsoProvider {
+  name: 'Google' | 'Microsoft';
+  button: RegExp;
+  hostPattern: RegExp;
+  /** Submit button on the email and password steps. */
+  next: string;
+  /** Optional screen between email and password (e.g. Microsoft "work or personal account"). */
+  chooser?: string;
+  /** Confirmation screens to click through after the password ("Stay signed in? No", consent). */
+  proceed: string;
+  /** Text meaning a step a test run cannot do (MFA, verification, blocked browser, bad credentials). */
+  blocked: RegExp;
+}
+
+const SSO_PROVIDERS: SsoProvider[] = [
+  {
+    name: 'Google',
+    button: /(sign in|log in|login|continue|sign up)\s+(with|using|via)\s+google|^\s*google\s*$/i,
+    hostPattern: /(^|\.)accounts\.google\.com$/i,
+    next: '#identifierNext, #passwordNext, button:has-text("Next")',
+    proceed: '#confirm, button:has-text("Continue"), button:has-text("I understand"), button:has-text("Allow"), button:has-text("Not now")',
+    blocked: /2-step verification|verify it.s you|enter the code|check your phone|couldn.t sign you in|browser or app may not be secure|wrong password/i,
+  },
+  {
+    name: 'Microsoft',
+    button: /(sign in|log in|login|continue|sign up)\s+(with|using|via)\s+(microsoft|azure( ad)?|entra( id)?|office 365|microsoft 365|outlook|work or school account)|^\s*microsoft\s*$/i,
+    hostPattern: /(^|\.)(login\.microsoftonline\.com|login\.microsoft\.com|login\.live\.com|account\.live\.com|login\.windows\.net)$/i,
+    next: '#idSIButton9, [data-testid="primaryButton"], input[type="submit"]:visible, button[type="submit"]:visible',
+    chooser: '#aadTile, text=/work or school account/i',
+    // "Stay signed in?" -> No; "Let's keep your account secure" -> Skip for now; app consent -> Accept.
+    proceed: '#idBtn_Back, [data-testid="secondaryButton"], a:has-text("Skip for now"), button:has-text("Skip for now"), input[value="Accept"], button:has-text("Accept")',
+    blocked: /approve sign.in request|enter code|verify your identity|we couldn.t sign you in|your account or password is incorrect|account doesn.t exist|enter the code|use your authenticator/i,
+  },
+];
+
+const onProvider = (provider: SsoProvider, url: string): boolean => provider.hostPattern.test(safeHost(url));
+const providerButton = (page: Page, provider: SsoProvider) =>
+  page.getByRole('button', { name: provider.button }).or(page.getByRole('link', { name: provider.button })).first();
+
+/**
+ * SSO sign-in (Google or Microsoft): clicks the product's "Sign in with ..." button (same tab or
+ * popup), enters email then password on the provider's pages, clears the usual confirmation screens
+ * and waits to be sent back. MFA, verification and blocked browsers cannot be automated: false.
+ */
+async function ssoLogin(entry: ActiveBrowser, provider: SsoProvider, username: string, password: string, visible: boolean): Promise<boolean> {
+  const productPage = entry.page;
+  const isProvider = (u: URL | string): boolean => onProvider(provider, u.toString());
+  let page = productPage;
+  if (!isProvider(page.url())) {
+    const button = providerButton(page, provider);
+    if ((await button.count()) === 0) return false;
+    const popup = entry.context.waitForEvent('page', { timeout: 15_000 }).catch(() => null);
+    await button.click();
+    // Either a popup opens, or this tab redirects to the provider.
+    const opened = await Promise.race([popup, page.waitForURL(isProvider, { timeout: 15_000 }).then(() => null).catch(() => null)]);
+    if (opened) page = opened;
+  }
+  await page.waitForURL(isProvider, { timeout: 15_000 }).catch(() => undefined);
+  if (!isProvider(page.url())) return false;
+
+  const email = page.locator('input[type="email"]:visible').first();
+  if (!(await email.waitFor({ state: 'visible', timeout: 20_000 }).then(() => true).catch(() => false))) {
+    // Heading only (never credentials or page body), to tell a block from a layout change.
+    const heading = (await page.locator('h1, [role="heading"]').first().innerText({ timeout: 2_000 }).catch(() => '')).trim().slice(0, 80);
+    logger.warn(`${provider.name} sign-in did not show the email step`, { heading: heading || '(none)' });
+    return false;
+  }
+  if (visible) await email.pressSequentially(username, { delay: 40, timeout: 8_000 }).catch(() => email.fill(username));
+  else await email.fill(username);
+  await page.locator(provider.next).first().click();
+
+  const pass = page.locator('input[type="password"]:visible').first();
+  if (provider.chooser) {
+    const chooser = page.locator(provider.chooser).first();
+    await pass.or(chooser).first().waitFor({ state: 'visible', timeout: 20_000 }).catch(() => undefined);
+    if ((await pass.count()) === 0 && (await chooser.count()) > 0) await chooser.click().catch(() => undefined);
+  }
+  if (!(await pass.waitFor({ state: 'visible', timeout: 20_000 }).then(() => true).catch(() => false))) {
+    const heading = (await page.locator('h1, [role="heading"]').first().innerText({ timeout: 2_000 }).catch(() => '')).trim().slice(0, 80);
+    logger.warn(`${provider.name} sign-in did not reach the password step`, { heading: heading || '(none)' });
+    return false;
+  }
+  await pass.fill(password);
+  await page.locator(provider.next).first().click();
+
+  // Clear confirmation screens until the provider sends us back to the product.
+  const deadline = Date.now() + 45_000;
+  while (Date.now() < deadline) {
+    if (page.isClosed() || !isProvider(page.url())) break;
+    const text = (await page.locator('body').innerText({ timeout: 3_000 }).catch(() => '')).slice(0, 3000);
+    const proceed = page.locator(provider.proceed).first();
+    if ((await proceed.count()) > 0) {
+      await proceed.click().catch(() => undefined);
+    } else if (provider.blocked.test(text)) {
+      logger.warn(`${provider.name} sign-in needs a step that cannot be automated (MFA, verification, wrong credentials or blocked browser)`);
+      return false;
+    }
+    await page.waitForTimeout(1_000);
+  }
+
+  if (page !== productPage) await productPage.bringToFront().catch(() => undefined);
+  await productPage.waitForURL((u) => !isProvider(u), { timeout: 20_000 }).catch(() => undefined);
+  await settle(productPage);
+  entry.page = productPage;
+  return !isProvider(productPage.url()) && (await productPage.locator('input[type="password"]:visible').count()) === 0;
+}
+
+export async function login(
+  key: string,
+  username: string,
+  password: string,
+  options: { visible?: boolean; preferSso?: SsoProvider['name'] } = {},
+): Promise<boolean> {
+  const entry = await getActive(key);
+  const { page } = entry;
   try {
     const passwordField = page.locator('input[type="password"]:visible').first();
-    if ((await passwordField.count()) === 0) return false;
+    const buttons = SSO_PROVIDERS.map((provider) => ({ provider, button: providerButton(page, provider) }));
+    // Single-page apps render the form after load: wait briefly for a password field or an SSO button.
+    let anyLogin = passwordField;
+    for (const { button } of buttons) anyLogin = anyLogin.or(button);
+    await anyLogin.first().waitFor({ state: 'visible', timeout: 10_000 }).catch(() => undefined);
+
+    // Pick the SSO provider: the page already on its domain, the one the product prefers, or the
+    // only way in when the page has no password form.
+    const hasPasswordForm = (await passwordField.count()) > 0;
+    let chosen: SsoProvider | undefined = SSO_PROVIDERS.find((provider) => onProvider(provider, page.url()));
+    if (!chosen) {
+      for (const { provider, button } of buttons) {
+        if ((await button.count()) === 0) continue;
+        if (options.preferSso === provider.name || (!hasPasswordForm && !options.preferSso)) {
+          chosen = provider;
+          break;
+        }
+      }
+    }
+    if (chosen) {
+      const ok = await ssoLogin(entry, chosen, username, password, options.visible ?? false);
+      logger.info('SSO login attempt', { provider: chosen.name, loggedIn: ok });
+      return ok;
+    }
+    if ((await passwordField.count()) === 0) {
+      logger.warn('No login form or SSO sign-in button found on the page', { host: safeHost(page.url()) });
+      return false;
+    }
     const userField = page
       .locator('input[type="email"]:visible, input[name*="user" i]:visible, input[name*="email" i]:visible, input[type="text"]:visible')
       .first();
-    await userField.fill(username);
-    await passwordField.fill(password);
+    if (options.visible) {
+      // Username typed visibly (short and fast); falls back to fill if the remote browser is slow.
+      // The password shows as dots anyway, so it is filled in one step.
+      await userField.fill('');
+      await userField.pressSequentially(username, { delay: 40, timeout: 8_000 }).catch(() => userField.fill(username));
+      await passwordField.fill(password);
+      await page.waitForTimeout(500);
+    } else {
+      await userField.fill(username);
+      await passwordField.fill(password);
+    }
     await Promise.all([
       page.waitForLoadState('domcontentloaded', { timeout: 15_000 }).catch(() => undefined),
       passwordField.press('Enter'),
     ]);
     await settle(page);
+    await page.locator('input[type="password"]:visible').first().waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => undefined);
     return (await page.locator('input[type="password"]:visible').count()) === 0;
   } catch (error) {
     logger.warn('Test-account login failed', { error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
@@ -411,6 +585,7 @@ export async function login(key: string, username: string, password: string): Pr
 export function startBrowserSession(
   sessionId: string,
   productId: string,
+  options: { deferLogin?: boolean } = {},
 ): Promise<StartResult> {
   const existing = starting.get(sessionId);
   if (existing) return existing;
@@ -426,7 +601,7 @@ export function startBrowserSession(
       });
       await navigate(sessionId, product.url);
       let loggedIn: boolean | null = null;
-      if (product.testUsername && product.testPasswordEncrypted) {
+      if (!options.deferLogin && product.testUsername && product.testPasswordEncrypted) {
         loggedIn = await login(sessionId, product.testUsername, decryptProductPassword(product.id, product.testPasswordEncrypted));
       }
       return { liveUrl, state: await getBrowserState(sessionId), loggedIn };
@@ -441,6 +616,20 @@ export function startBrowserSession(
   };
   run.then(cleanup, cleanup);
   return run;
+}
+
+/**
+ * Logs the demo browser in with the product test account, typing visibly so the prospect can watch
+ * it on the screen share. Returns null when the product has no test account.
+ */
+export async function loginBrowserSession(sessionId: string, productId: string): Promise<boolean | null> {
+  const product = await getProductById(productId);
+  if (!product?.testUsername || !product.testPasswordEncrypted) return null;
+  // "SSO_GOOGLE" / "SSO_MICROSOFT" in the demo instructions forces that sign-in even when the page
+  // also has a password form.
+  const instructions = product.demoInstructions ?? '';
+  const preferSso = /SSO_MICROSOFT/.test(instructions) ? 'Microsoft' : /SSO_GOOGLE/.test(instructions) ? 'Google' : undefined;
+  return login(sessionId, product.testUsername, decryptProductPassword(product.id, product.testPasswordEncrypted), { visible: true, preferSso });
 }
 
 /** Safe to call twice. */
