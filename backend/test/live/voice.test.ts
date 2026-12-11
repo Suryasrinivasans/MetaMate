@@ -9,7 +9,7 @@ import { getAnalytics } from '../../src/storage/analyticsStore.js';
 import { listEvents } from '../../src/storage/sessionEventStore.js';
 import { createAgentToken, getLivekitUrl } from '../../src/integrations/livekitAgentToken.js';
 import { activeBrowserCount, getBrowserState } from '../../src/services/browserAutomationService.js';
-import { endDemo, startDemo } from '../../src/services/demoOrchestratorService.js';
+import { endDemo, startDemo, setTourEnabledOverride } from '../../src/services/demoOrchestratorService.js';
 import { getSpeechStats, rms } from '../../src/services/voiceService.js';
 import { listMessages } from '../../src/storage/conversationStore.js';
 import { LIVEKIT_READY, LIVE_READY, closeDatabase, createFixture } from './helpers.js';
@@ -36,6 +36,7 @@ describe('live LiveKit voice pipeline (real Kokoro, real LiveKit, Groq STT on fi
     const seen = { video: 0, agentAudioFrames: 0, audibleFrames: 0 };
 
     before(async () => {
+      setTourEnabledOverride(false); // these suites drive the conversation turn by turn
       resetTtsState();
       fx = await createFixture();
       await startDemo(fx.sessionId);

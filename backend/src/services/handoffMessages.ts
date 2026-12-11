@@ -106,6 +106,19 @@ export function isSafeAgentLine(text: string): boolean {
 
 const CONTINUE_CUE = /\bmeta\s?mate\b[\s,.:;-]*(please\s+)?(continue|resume|carry on|go ahead)\b/i;
 
+/**
+ * Whole utterances that carry nothing to answer. Speech-to-text also produces exactly these from noise
+ * or silence ("Thank you." is a well-known Whisper hallucination), so they must not interrupt the tour
+ * or trigger a reply. Yes/no/okay are deliberately NOT here: they can answer a question.
+ */
+const FILLER_UTTERANCE = /^(?:thank you(?: very much| so much)?|thanks(?: a lot)?|you|so|bye|uh+|um+|hmm+|mm+|ah+|oh)[\s.,!?…]*$/i;
+
+export function isFillerUtterance(text: string): boolean {
+  const t = text.trim();
+  // Punctuation-only transcripts ("...", ". . .") are Whisper noise, never speech.
+  return !/[\p{L}\p{N}]/u.test(t) || FILLER_UTTERANCE.test(t);
+}
+
 /** "MetaMate, continue" (and close variants): the spoken handback cue. */
 export function isContinueCue(text: string): boolean {
   return CONTINUE_CUE.test(text);

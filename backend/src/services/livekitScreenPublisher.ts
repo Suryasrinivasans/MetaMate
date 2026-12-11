@@ -10,7 +10,9 @@ import { getPage } from './browserAutomationService.js';
  */
 const WIDTH = 1280;
 const HEIGHT = 720;
-const MIN_FRAME_GAP_MS = 150; // ~6 fps cap
+// ~3 fps cap: each frame is JPEG-decoded on the CPU, and animated pages send frames non-stop.
+// At 6 fps this starved local speech synthesis (Kokoro) on a laptop CPU.
+const MIN_FRAME_GAP_MS = 330;
 
 interface Publisher {
   stop: () => Promise<void>;
