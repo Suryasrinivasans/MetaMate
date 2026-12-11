@@ -3,11 +3,16 @@ import { environment } from './config/environment.js';
 import { createApp } from './app.js';
 import { closeDatabase, isDatabaseReachable } from './storage/database.js';
 import { warmupKokoro } from './integrations/kokoroClient.js';
+import { setEventEmitter } from './services/sessionHooks.js';
+import { forwardMeetingEvent } from './services/meetingEvents.js';
 import { logger } from './utils/logger.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 const app = createApp();
+
+// Real-time meeting events go to each session's LiveKit room as data messages (no separate WS server).
+setEventEmitter(forwardMeetingEvent);
 
 // A plain HTTP server is created explicitly so the session WebSocket server
 // can be attached to it later on the same port.

@@ -59,3 +59,17 @@ export async function setSessionAssignee(sessionId: string, teamMemberId: string
 export async function setSessionCalendarEvent(sessionId: string, eventId: string): Promise<void> {
   await db.update(demoSessions).set({ calendarEventId: eventId }).where(eq(demoSessions.id, sessionId));
 }
+
+export async function listEscalationsForSessions(sessionIds: string[]): Promise<EscalationRow[]> {
+  if (sessionIds.length === 0) return [];
+  return db.select().from(escalations).where(inArray(escalations.sessionId, sessionIds)).orderBy(desc(escalations.createdAt));
+}
+
+/** Handoffs that still need this person: assigned to them and not yet resolved. */
+export async function listOpenEscalationsForAssignee(teamMemberId: string): Promise<EscalationRow[]> {
+  return db
+    .select()
+    .from(escalations)
+    .where(and(eq(escalations.assignedTeamMemberId, teamMemberId), inArray(escalations.status, ['ASSIGNED', 'ACCEPTED'])))
+    .orderBy(desc(escalations.createdAt));
+}

@@ -2,11 +2,13 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { KNOWLEDGE_KINDS, type ApiSuccessResponse, type ProductKnowledge } from '@metamate/shared';
 import { AppError } from '../middleware/errorHandler.js';
+import { requireStaff } from '../middleware/auth.js';
 import { addManualKnowledge, getProductById, listKnowledge } from '../storage/productKnowledgeStore.js';
 import type { ProductKnowledgeRow } from '../storage/schema.js';
 import { isPartialCoverage } from '../services/productLearningService.js';
 
 export const productKnowledgeRoutes = Router({ mergeParams: true });
+productKnowledgeRoutes.use(requireStaff('ADMIN'));
 
 const createSchema = z.strictObject({
   kind: z.enum(KNOWLEDGE_KINDS).default('NOTE'),

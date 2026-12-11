@@ -1,7 +1,8 @@
 import express, { Router } from 'express';
 import { z } from 'zod';
-import type { ApiSuccessResponse } from '@metamate/shared';
+import { isTerminalSessionStatus, type ApiSuccessResponse } from '@metamate/shared';
 import { AppError } from '../middleware/errorHandler.js';
+import { authorizeSessionAccess, requireStaff } from '../middleware/auth.js';
 import { transcribeAudio } from '../services/conversationService.js';
 import { endDemo, handleHumanUtterance, handleProspectText, startDemo } from '../services/demoOrchestratorService.js';
 import { learnProduct, startLearning } from '../services/productLearningService.js';
@@ -13,6 +14,10 @@ import { getScreenShare } from '../services/screenShareService.js';
  * AI runtime endpoints (Dev B). Mounted under /api/demo-sessions/:sessionId/runtime/* (planned
  * shape) and /api/sessions/:sessionId/runtime/* (Phase-1 alias, kept until Dev A switches).
  * Dev A's session routes may call the same services directly instead.
+ *
+ * Access: control endpoints (learn, start, view, transcribe, end) are Admin only. A typed question needs
+ * the prospect's join key (or Admin). A teammate line needs a HUMAN join key, and the team member comes
+ * from that signed key, never from the body (so nobody can impersonate the expert to hand back).
  */
 export const demoRuntimeRoutes = Router();
 
@@ -34,7 +39,7 @@ demoRuntimeRoutes.get('/tts/status', (_req, res) => {
  * Already-learned products answer 200 { reused: true, items } without browsing. 409 if a run is in progress.
  * ?wait=true learns synchronously and returns the result (dev CLI and tests).
  */
-demoRuntimeRoutes.post('/products/:productId/learn', async (req, res) => {
+demoRuntimeRoutes.post('/products/:productId/learn', requireStaff('ADMIN'), async (req, res) => {
   const productId = id(req.params.productId, 'product id');
   const body = z.object({ force: z.boolean().optional() }).safeParse(req.body ?? {});
   const options = { force: body.success ? body.data.force : false };
@@ -47,34 +52,41 @@ demoRuntimeRoutes.post('/products/:productId/learn', async (req, res) => {
 });
 
 for (const prefix of PREFIXES) {
-  demoRuntimeRoutes.post(`${prefix}/start`, async (req, res) => {
+  demoRuntimeRoutes.post(`${prefix}/start`, requireStaff('ADMIN'), async (req, res) => {
     const { liveUrl } = await startDemo(id(param(req, 'sessionId'), 'session id'));
     res.json(ok({ started: true, hasLiveView: Boolean(liveUrl) }));
   });
 
-  demoRuntimeRoutes.get(`${prefix}/view`, (req, res) => {
+  demoRuntimeRoutes.get(`${prefix}/view`, requireStaff('ADMIN'), (req, res) => {
     const share = getScreenShare(id(param(req, 'sessionId'), 'session id'));
     if (!share) throw new AppError(404, 'NO_SCREEN_SHARE', 'No screen share for this session');
     res.json(ok(share));
   });
 
   demoRuntimeRoutes.post(`${prefix}/message`, async (req, res) => {
-    const body = z.object({ text: z.string().min(1).max(1000) }).safeParse(req.body);
+    const sessionId = id(param(req, 'sessionId'), 'session id');
+    const body = z.object({ text: z.string().trim().min(1).max(1000), joinKey: z.string().max(2048).optional() }).safeParse(req.body);
     if (!body.success) throw new AppError(400, 'INVALID_BODY', 'text (1-1000 chars) is required');
-    res.json(ok(await handleProspectText(id(param(req, 'sessionId'), 'session id'), body.data.text)));
+    const access = await authorizeSessionAccess(req, sessionId, { join: ['PROSPECT'], staff: ['ADMIN'] });
+    if (isTerminalSessionStatus(access.session.status)) throw new AppError(409, 'SESSION_ENDED', 'This demo has already ended.');
+    res.json(ok(await handleProspectText(sessionId, body.data.text)));
   });
 
   /** A teammate's utterance (until Phase 3 voice routing exists). "MetaMate, continue" resumes the agent. */
   demoRuntimeRoutes.post(`${prefix}/human-message`, async (req, res) => {
-    const body = z.object({ text: z.string().min(1).max(1000), teamMemberId: z.uuid(), name: z.string().nullable().optional() }).safeParse(req.body);
-    if (!body.success) throw new AppError(400, 'INVALID_BODY', 'text and teamMemberId are required');
-    const resumed = await handleHumanUtterance(id(param(req, 'sessionId'), 'session id'), body.data.text, body.data.teamMemberId, body.data.name ?? null);
+    const sessionId = id(param(req, 'sessionId'), 'session id');
+    const body = z.object({ text: z.string().trim().min(1).max(1000), joinKey: z.string().max(2048).optional() }).safeParse(req.body);
+    if (!body.success) throw new AppError(400, 'INVALID_BODY', 'text is required');
+    const access = await authorizeSessionAccess(req, sessionId, { join: ['HUMAN'] });
+    if (access.kind !== 'join') throw new AppError(403, 'FORBIDDEN', 'Only the teammate in the call can do this.');
+    const resumed = await handleHumanUtterance(sessionId, body.data.text, access.grant.subject, access.grant.name);
     res.json(ok({ resumed }));
   });
 
   /** Speech-to-text: raw audio body (audio/*), returns the transcript. */
   demoRuntimeRoutes.post(
     `${prefix}/transcribe`,
+    requireStaff('ADMIN'),
     express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '10mb' }),
     async (req, res) => {
       id(param(req, 'sessionId'), 'session id');
@@ -84,7 +96,7 @@ for (const prefix of PREFIXES) {
     },
   );
 
-  demoRuntimeRoutes.post(`${prefix}/end`, async (req, res) => {
+  demoRuntimeRoutes.post(`${prefix}/end`, requireStaff('ADMIN'), async (req, res) => {
     await endDemo(id(param(req, 'sessionId'), 'session id'));
     res.json(ok({ ended: true }));
   });

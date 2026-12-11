@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { isTerminalSessionStatus, type AcceptEscalationResponse, type ApiSuccessResponse } from '@metamate/shared';
 import { AppError } from '../middleware/errorHandler.js';
+import { authorizeSessionAccess } from '../middleware/auth.js';
 import { getSessionContext } from '../storage/conversationStore.js';
 import { agentSay } from '../services/conversationService.js';
 import { joinDemoSession } from '../services/demoSessionService.js';
@@ -19,7 +20,7 @@ import { toEscalation } from '../services/dtoMappers.js';
 /**
  * Escalation API. Every action is authorised with the caller's existing join key (sent in the JSON
  * body, never in a URL): the prospect's key to ask for a human, the ASSIGNED expert's key for context
- * and handback. The status list carries no secrets and stays open for the room's polling.
+ * and handback. The status list needs this session's join key (bearer) or staff access.
  */
 export const escalationRoutes = Router();
 
@@ -46,7 +47,9 @@ async function requireAssignedExpert(escalationId: string, joinKey: string) {
 
 for (const prefix of ['/demo-sessions', '/sessions']) {
   escalationRoutes.get(`${prefix}/:sessionId/escalations`, async (req, res) => {
-    res.json(ok((await listSessionEscalations(parseId(req.params.sessionId))).map(toEscalation)));
+    const sessionId = parseId(req.params.sessionId);
+    await authorizeSessionAccess(req, sessionId, { join: ['PROSPECT', 'HUMAN'], staff: ['ADMIN', 'SUPPORT'] });
+    res.json(ok((await listSessionEscalations(sessionId)).map(toEscalation)));
   });
 
   /** Manual "Talk to a human" button (RequestEscalationRequest + the prospect's join key). */

@@ -8,14 +8,16 @@ import type {
   UpdateProductRequest,
 } from '@metamate/shared';
 import { validate } from '../middleware/validateRequest.js';
+import { requireStaff } from '../middleware/auth.js';
 import { createProduct, getProduct, listProducts, updateProduct } from '../services/productService.js';
 import { MAX_PRODUCT_URL_LENGTH, parseProductUrl } from '../utils/normalizeUrl.js';
 
 /**
- * Product management API (Dev A). ADMIN operations with NO authentication yet:
- * local development only; do not deploy publicly until access control exists.
+ * Product management API (Dev A). Admin only (staff bearer token, middleware/auth.ts).
+ * Support and prospects never call these.
  */
 export const productRoutes = Router();
+productRoutes.use(requireStaff('ADMIN'));
 
 // ---------- Runtime validation (strict: unknown or immutable fields are rejected) ----------
 

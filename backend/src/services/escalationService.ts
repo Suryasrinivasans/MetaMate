@@ -29,6 +29,7 @@ import { createHandoffCoordinator, type EscalationOutcome } from './handoffCoord
 import { publish, setStatus } from './sessionHooks.js';
 import { pickOwnerNow } from './teamAvailabilityService.js';
 import { findTeamMemberById } from '../storage/teamMemberStore.js';
+import { findSessionById } from '../storage/sessionStore.js';
 import { agentSay } from './conversationService.js';
 
 export { detectEscalationTrigger } from './escalationTriggers.js';
@@ -84,7 +85,11 @@ export const handoffs = createHandoffCoordinator({
     return escalation;
   },
   getEscalation,
-  pickOwner: pickOwnerNow,
+  // Prefer the demo's standby Support person when they are available.
+  async pickOwner(role, sessionId) {
+    const session = await findSessionById(sessionId).catch(() => null);
+    return pickOwnerNow(role, session?.supportTeamMemberId ?? null);
+  },
   createInvitation: createHumanInvitation,
   async assign(escalation, member) {
     const updated = (await updateEscalation(escalation.id, { status: 'ASSIGNED', assignedTeamMemberId: member.id })) ?? escalation;

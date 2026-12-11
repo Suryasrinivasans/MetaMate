@@ -27,6 +27,17 @@ npm run dev
 | Backend liveness  | http://localhost:4000/api/health (always 200 while running; shows DB up/down) |
 | Backend readiness | http://localhost:4000/api/ready (200 when the DB answers, 503 otherwise) |
 
+## Staff sign-in (UI revamp)
+Add these to `backend/.env` (see `.env.example`), then run `npm run db:migrate` for migration `0001_support_member` (it adds `demo_sessions.support_team_member_id`):
+
+| Key | Purpose |
+|---|---|
+| `ADMIN_EMAILS` | Comma-separated emails that may sign in as Admin |
+| `ADMIN_ACCESS_CODE` | Admin access code (long random string) |
+| `STAFF_ACCESS_CODE` | Shared code for Support; their email must exist in `team_members` (seeded: `priya.sales@example.com`, …) |
+
+Sign in at http://localhost:5173/login. Missing keys only disable sign-in (503); the backend still starts. Staff tokens and join links are signed with `SESSION_JOIN_SECRET`. If it is unset, a temporary secret is used and every sign-in and link stops working when the backend restarts, so set it.
+
 ## Scripts (run from the repo root)
 | Command                  | Purpose                                             |
 | ------------------------ | --------------------------------------------------- |

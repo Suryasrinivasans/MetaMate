@@ -1,7 +1,7 @@
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import type { SessionStatus } from '@metamate/shared';
 import { db } from './database.js';
-import { demoSessions, prospects, type DemoSessionRow, type NewDemoSessionRow, type NewProspectRow, type ProspectRow } from './schema.js';
+import { demoSessions, escalations, products, prospects, type DemoSessionRow, type NewDemoSessionRow, type NewProspectRow, type ProspectRow } from './schema.js';
 
 /** Demo session persistence (Dev A). Returns raw rows; map to DTOs in demoSessionService. */
 
@@ -46,4 +46,57 @@ export async function updateSessionStatusIf(
     .where(and(eq(demoSessions.id, id), eq(demoSessions.status, from)))
     .returning();
   return row ?? null;
+}
+
+/**
+ * True when the team member took part in (or is booked for) this session: its standby Support person,
+ * the member it is assigned to, or the assignee of any of its escalations. Used to scope Support access.
+ */
+export async function isSessionParticipant(sessionId: string, teamMemberId: string): Promise<boolean> {
+  const [direct] = await db
+    .select({ id: demoSessions.id })
+    .from(demoSessions)
+    .where(
+      and(
+        eq(demoSessions.id, sessionId),
+        or(eq(demoSessions.supportTeamMemberId, teamMemberId), eq(demoSessions.assignedTeamMemberId, teamMemberId)),
+      ),
+    )
+    .limit(1);
+  if (direct) return true;
+  const [viaEscalation] = await db
+    .select({ id: escalations.id })
+    .from(escalations)
+    .where(and(eq(escalations.sessionId, sessionId), eq(escalations.assignedTeamMemberId, teamMemberId)))
+    .limit(1);
+  return Boolean(viaEscalation);
+}
+
+export interface SessionListRow {
+  session: DemoSessionRow;
+  productName: string;
+  prospect: ProspectRow;
+}
+
+/**
+ * Newest demos with product and prospect. With `teamMemberId`, only sessions that person takes part in
+ * (standby, assignee, or assignee of any escalation): the same rule as isSessionParticipant.
+ */
+export async function listSessionsWithDetails(options: { teamMemberId?: string; limit?: number } = {}): Promise<SessionListRow[]> {
+  const tm = options.teamMemberId;
+  const where = tm
+    ? or(
+        eq(demoSessions.supportTeamMemberId, tm),
+        eq(demoSessions.assignedTeamMemberId, tm),
+        inArray(demoSessions.id, db.select({ id: escalations.sessionId }).from(escalations).where(eq(escalations.assignedTeamMemberId, tm))),
+      )
+    : undefined;
+  return db
+    .select({ session: demoSessions, productName: products.name, prospect: prospects })
+    .from(demoSessions)
+    .innerJoin(products, eq(products.id, demoSessions.productId))
+    .innerJoin(prospects, eq(prospects.id, demoSessions.prospectId))
+    .where(where)
+    .orderBy(desc(sql`coalesce(${demoSessions.scheduledFor}, ${demoSessions.createdAt})`))
+    .limit(options.limit ?? 200);
 }

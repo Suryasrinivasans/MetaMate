@@ -17,10 +17,20 @@ function overlaps(busy: { start: string; end: string }[], start: Date, end: Date
   return busy.some((b) => new Date(b.start) < end && new Date(b.end) > start);
 }
 
-/** Picks an AVAILABLE member with the required role (then any role), free on their calendar right now. */
-export async function pickOwnerNow(role: TeamMemberRole): Promise<OwnerChoice> {
-  const members = (await listTeamMembers()).filter((m) => m.availabilityStatus === 'AVAILABLE');
-  const ordered = [...members.filter((m) => m.role === role), ...members.filter((m) => m.role !== role && m.role === 'SALES')];
+/**
+ * Candidate order: the demo's standby Support person first (when AVAILABLE), then AVAILABLE members with
+ * the required role, then AVAILABLE SALES as the fallback. Pure, for testing.
+ */
+export function orderCandidates(members: TeamMemberRow[], role: TeamMemberRole, preferredMemberId?: string | null): TeamMemberRow[] {
+  const available = members.filter((m) => m.availabilityStatus === 'AVAILABLE');
+  const preferred = preferredMemberId ? available.filter((m) => m.id === preferredMemberId) : [];
+  const rest = available.filter((m) => m.id !== preferredMemberId);
+  return [...preferred, ...rest.filter((m) => m.role === role), ...rest.filter((m) => m.role !== role && m.role === 'SALES')];
+}
+
+/** Picks the first candidate (see orderCandidates) who is free on their calendar right now. */
+export async function pickOwnerNow(role: TeamMemberRole, preferredMemberId?: string | null): Promise<OwnerChoice> {
+  const ordered = orderCandidates(await listTeamMembers(), role, preferredMemberId);
   if (ordered.length === 0) return { member: null, basis: 'none' };
 
   if (!isCalendarConfigured()) return { member: ordered[0] ?? null, basis: 'status-only' };

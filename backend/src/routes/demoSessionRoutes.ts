@@ -9,6 +9,7 @@ import type {
   JoinDemoSessionResponse,
 } from '@metamate/shared';
 import { validate } from '../middleware/validateRequest.js';
+import { authorizeSessionAccess, requireStaff } from '../middleware/auth.js';
 import {
   createDemoSession,
   endDemoSession,
@@ -49,7 +50,8 @@ const sessionIdParamsSchema = z.object({ id: z.uuid({ error: 'Session id must be
 
 const ok = <T>(data: T, message?: string): ApiSuccessResponse<T> => (message ? { success: true, data, message } : { success: true, data });
 
-demoSessionRoutes.post('/', async (req, res) => {
+/** Instant demo / Admin test call. Prospects never create sessions: they arrive through a scoped link. */
+demoSessionRoutes.post('/', requireStaff('ADMIN'), async (req, res) => {
   const input = validate(createSessionSchema, req.body);
   const body: ApiSuccessResponse<CreateDemoSessionResponse> = ok(await createDemoSession(input));
   res.status(201).json(body);
@@ -57,7 +59,10 @@ demoSessionRoutes.post('/', async (req, res) => {
 
 demoSessionRoutes.get('/:id', async (req, res) => {
   const { id } = validate(sessionIdParamsSchema, req.params);
-  const body: ApiSuccessResponse<DemoSession> = ok(await getDemoSession(id));
+  const access = await authorizeSessionAccess(req, id, { join: ['PROSPECT', 'HUMAN'], staff: ['ADMIN', 'SUPPORT'] });
+  const session = await getDemoSession(id);
+  // Link holders don't need to know which team member is assigned.
+  const body: ApiSuccessResponse<DemoSession> = ok(access.kind === 'join' ? { ...session, assignedTeamMemberId: null } : session);
   res.json(body);
 });
 

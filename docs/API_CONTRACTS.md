@@ -224,3 +224,46 @@ Types aren't checked at runtime. The backend validates request bodies with **zod
 3. **`human:joined/left` producer.**
 4. **Escalation accept authorisation:** `escalations.join_key_hash` migration (planned for the Phase 3 kickoff).
 5. **Validation error details** in `ApiErrorResponse` (only if forms need per-field errors).
+
+## Staff auth, role scoping and meeting routes (UI revamp, Dev B)
+Every route below checks access on the server. Hiding something in the UI is never what protects it.
+
+**Credentials**
+- **Staff:** `POST /api/auth/login` `{ email, accessCode }` → `StaffLoginResponse { token, expiresAt, user }`.
+  - The token is `mms1.<payload>.<sig>`, valid for 12h and signed with `SESSION_JOIN_SECRET`.
+  - Send it as `Authorization: Bearer <token>`.
+  - An email in `ADMIN_EMAILS` plus `ADMIN_ACCESS_CODE` signs in as ADMIN. A `team_members` email plus `STAFF_ACCESS_CODE` signs in as SUPPORT.
+  - Errors: 401 `INVALID_CREDENTIALS`, 503 `STAFF_LOGIN_UNAVAILABLE`.
+- **Link holders** (prospect or invited teammate): the `mmj1` join key, sent in the JSON body (`joinKey`) or as the bearer token on GET routes.
+
+| Endpoint | Who | Notes |
+|---|---|---|
+| `GET /api/auth/me`, `GET /api/me` | Staff | `MeResponse { user, teamMember }` |
+| `PATCH /api/me/availability` | Support | Own record only; the id comes from the token (an extra field gives 400) |
+| `GET /api/me/handoffs` | Support | `PendingHandoff[]`: ASSIGNED or ACCEPTED escalations for the caller in live sessions |
+| `GET /api/team-members` | Admin, Support | `TeamMember[]` (read-only for Support) |
+| `POST /api/team-members`, `PATCH`/`DELETE /api/team-members/:id` | Admin | 409 `EMAIL_IN_USE` |
+| `GET /api/clients`, `POST /api/clients` | Admin | `ClientSummary[]` (prospects grouped by email); 409 `CLIENT_EXISTS` |
+| `GET /api/demo-sessions` | Admin (all), Support (own) | `DemoListItem[]`. "Own" means standby, assignee, or the assignee of any escalation |
+| `POST /api/demo-sessions` | Admin | Instant demo or test call. Now also returns `prospectJoinUrl` |
+| `POST /api/demo-sessions/schedule` | Admin | `ScheduleDemoRequest` → `ScheduleDemoResponse`. Invite status is reported as-is: `SENT`, `NOT_CONFIGURED`, `FAILED`, `SKIPPED_TEST_ADDRESS` or `NOT_REQUESTED` |
+| `GET /api/demo-sessions/:id` | Join key (own session), staff | The assignee is hidden from key holders |
+| `POST /api/demo-sessions/:id/lobby` | Prospect or teammate key; Admin | `DemoLobby` (this session only) |
+| `POST /api/demo-sessions/:id/transcript` | Keys; Admin; participating Support | `ConversationMessage[]` |
+| `POST /api/demo-sessions/:id/handoff` | Teammate key | `HandoffBundle` (brief) |
+| `POST /api/demo-sessions/:id/feedback` | Prospect key | Stored as a `prospect:feedback` session event; nothing is emailed |
+| `POST /api/escalations/:id/join-key` | Support or Admin who is the **assignee** | `IssuedJoinKey` (30-minute teammate key) |
+| `POST /api/demo-sessions/:id/runtime/message` | Prospect key; Admin | 409 once the demo has ended |
+| `POST /api/demo-sessions/:id/runtime/human-message` | Teammate key | The team member comes from the key, never the body |
+| `POST .../runtime/start\|end\|transcribe`, `GET .../runtime/view`, `POST /api/products/:id/learn` | Admin | |
+| `/api/products/**`, product knowledge | Admin | |
+| `GET /api/analytics/overview` | Admin | `AnalyticsOverview`, computed from stored data |
+| `GET /api/demo-sessions/:id/report` | Admin; Support who took part | `CallReport`. The timeline is built from an allowlist of event types with labels written on the server; raw event metadata is never returned. Join keys are refused |
+| `GET /api/demo-sessions/:id/analytics`, `POST .../analytics/generate` | Admin, participating Support / Admin | |
+| `GET /api/demo-sessions/:id/escalations` | Keys for that session; staff | |
+
+**Real-time events (replaces the WebSocket plan)**
+- The backend forwards allowlisted session events into the session's own LiveKit room as reliable data messages on topic `metamate.events` (`services/meetingEvents.ts`), with envelope `{ type, sessionId, timestamp, payload }`.
+- These events are never forwarded: `browser:ready` (contains the live-view URL), `escalation:notification`, `analytics:*`.
+- Session payloads drop `assignedTeamMemberId`. Packets over about 14 KB are skipped.
+- Every event is still persisted to `session_events`.

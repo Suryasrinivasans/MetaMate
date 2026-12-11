@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router'
-import ErrorMessage from '@/components/ErrorMessage'
-import LoadingSpinner from '@/components/LoadingSpinner'
+import { useNavigate, useParams } from 'react-router'
+import { PageLoading } from '@/components/mm/ui'
+import { StandaloneShell } from '@/components/shell/Shells'
 import { saveJoinKey } from '@/lib/joinKeyStore'
 
 /**
- * Invitation landing for team members: /join/:sessionId#invite=<joinKey>.
+ * Invitation landing for prospects and teammates: /join/:sessionId#invite=<joinKey>.
  * The key is in the #fragment (never sent to any server). It is moved into this tab's
- * sessionStorage, removed from the address bar and history, and the meeting lobby opens.
- * The backend verifies the key (signature, expiry, session, team member) on join.
+ * sessionStorage, removed from the address bar and history, and the demo lobby opens.
+ * The backend verifies the key (signature, expiry, session, role) on every call; the role in the
+ * key, not anything in the URL, decides whether this is the prospect or the teammate view.
  */
 export default function HumanJoinPage() {
   const { id = '' } = useParams()
@@ -27,17 +28,13 @@ export default function HumanJoinPage() {
     navigate(`/demo/${id}`, { replace: true })
   }, [id, navigate])
 
-  if (!missing) return <LoadingSpinner label="Opening the meeting…" />
+  if (!missing) return <PageLoading label="Opening your demo…" />
   return (
-    <div className="mx-auto max-w-lg px-4 py-16">
-      <ErrorMessage
-        title="Incomplete invitation link"
-        message="This link is missing its invitation code. Open the full link from your invitation, or ask for a new one."
-      >
-        <Link to="/" className="mt-2 inline-block text-sm underline">
-          Go to MetaMate
-        </Link>
-      </ErrorMessage>
-    </div>
+    <StandaloneShell>
+      <div className="mm-message">
+        <h1 className="h2">This link is incomplete</h1>
+        <p className="mut">It’s missing its invitation code. Open the full link from your invitation, or ask for a new one.</p>
+      </div>
+    </StandaloneShell>
   )
 }

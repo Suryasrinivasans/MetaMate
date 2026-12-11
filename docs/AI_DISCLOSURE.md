@@ -15,3 +15,8 @@ Notes
 - **Local-backend decision:** TTS needs the model in-process, so the backend runs on the demo machine; a remote frontend needs an operator-configured tunnel (not created automatically).
 - **Fallback:** Gemini TTS if Kokoro fails (`TTS_FALLBACK_PROVIDER`); if both fail the text is shown and `agent:audio-failed` is emitted.
 - Spoken output is synthetic speech and the agent is an AI; the UI should present it as such. Test data is synthetic. No credentials are committed.
+
+UI assets and AI assistance (UI revamp)
+- **Fonts:** Inter, Bricolage Grotesque and JetBrains Mono (SIL Open Font License 1.1), self-hosted in `frontend/public/fonts/`, extracted from the team's own design prototype.
+- **Visual design:** `frontend/src/styles/prototype.css`, the logo, and the orb shader come from the team's MetaMate prototype (`designs/`). Only styles and visuals were reused; its simulated logic and mock data were not.
+- **AI-assisted code:** the UI revamp (staff auth, role-scoped routes, meeting UI, admin, support and analytics screens) was written with Claude Code (Anthropic) and reviewed and tested by the team. No OpenAI API is called.

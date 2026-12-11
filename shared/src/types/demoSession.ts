@@ -22,6 +22,8 @@ export interface DemoSession {
   roomName: string;
   status: SessionStatus;
   assignedTeamMemberId: string | null;
+  /** Standby Support person booked for this demo (scheduled demos). */
+  supportTeamMemberId: string | null;
   /** Short, user-safe reason when status = FAILED; otherwise null. */
   failureReason: string | null;
   /** ISO-8601 timestamps */
@@ -46,6 +48,8 @@ export interface CreateDemoSessionResponse {
   session: DemoSession;
   prospect: Prospect;
   joinKey: string;
+  /** The prospect's personal link (/join/:id#invite=<joinKey>). Same secret as joinKey. */
+  prospectJoinUrl: string;
 }
 
 /** POST /api/demo-sessions/:id/join */

@@ -23,3 +23,8 @@ export async function updateSessionStatus(
 ): Promise<void> {
   await db.update(demoSessions).set({ status, ...extra }).where(eq(demoSessions.id, sessionId));
 }
+
+/** Every event of one type across sessions, oldest first (e.g. 'prospect:feedback' for the overview). */
+export async function listEventsOfType(eventType: string): Promise<SessionEventRow[]> {
+  return db.select().from(sessionEvents).where(eq(sessionEvents.eventType, eventType)).orderBy(asc(sessionEvents.createdAt));
+}

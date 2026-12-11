@@ -58,6 +58,11 @@ function sign(data: string): Buffer {
   return createHmac('sha256', secret()).update(data).digest();
 }
 
+/** HMAC-SHA256 with the join secret. Shared with staff tokens (utils/staffToken.ts), which use their own prefix. */
+export function signWithJoinSecret(data: string): Buffer {
+  return sign(data);
+}
+
 export function signJoinGrant(grant: Omit<JoinGrant, 'expiresAt'>, ttlSeconds: number): string {
   const payload: Payload = {
     sid: grant.sessionId,

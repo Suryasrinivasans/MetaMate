@@ -1,6 +1,6 @@
 import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import type { CreateProductRequest, Product, UpdateProductRequest } from '@metamate/shared'
-import ErrorMessage from '@/components/ErrorMessage'
+import { ErrorNote } from '@/components/mm/ui'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -282,14 +282,17 @@ function Field({ id, label, hint, error, required, children }: { id: string; lab
 function FormErrorAlert({ error, onClearCredentials }: { error: ApiClientError; onClearCredentials: () => void }) {
   if (error.code === 'CREDENTIAL_ENCRYPTION_UNAVAILABLE') {
     return (
-      <ErrorMessage title="Test login can't be saved yet" message="Test credential storage isn't configured on the MetaMate server, so nothing was saved.">
-        <p className="mt-1">You can save the product without a test login now and add one later, once credential storage is set up.</p>
-        <Button type="button" variant="outline" size="sm" className="mt-2" onClick={onClearCredentials}>
-          Remove test login from this form
-        </Button>
-      </ErrorMessage>
+      <ErrorNote
+        title="Test login can't be saved yet"
+        message="Test credential storage isn't configured on the MetaMate server, so nothing was saved. You can save the product without a test login now and add one later."
+        action={
+          <Button type="button" variant="outline" size="sm" className="mt-2" onClick={onClearCredentials}>
+            Remove test login from this form
+          </Button>
+        }
+      />
     )
   }
   const title = error.code === 'VALIDATION_ERROR' ? 'Please check the form' : error.code === 'NOT_FOUND' ? 'Product not found' : "Couldn't save"
-  return <ErrorMessage title={title} message={error.message} />
+  return <ErrorNote title={title} message={error.message} />
 }

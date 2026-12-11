@@ -1,4 +1,4 @@
-import { AccessToken, RoomServiceClient, ServerError, TrackSource, type VideoGrant } from 'livekit-server-sdk';
+import { AccessToken, DataPacket_Kind, RoomServiceClient, ServerError, TrackSource, type VideoGrant } from 'livekit-server-sdk';
 import type { LiveKitConnection, ParticipantRole } from '@metamate/shared';
 import { environment } from '../config/environment.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -133,4 +133,12 @@ export async function createParticipantToken(options: ParticipantTokenOptions): 
     participantToken: await token.toJwt(),
     expiresAt: new Date(Date.now() + PARTICIPANT_TOKEN_TTL_SECONDS * 1000).toISOString(),
   };
+}
+
+/**
+ * Sends a reliable data message to everyone in the room (server API, no participant connection needed).
+ * Used for real-time meeting events; callers must only send data every room participant may see.
+ */
+export async function sendRoomData(roomName: string, payload: Uint8Array, topic: string): Promise<void> {
+  await rooms().sendData(roomName, payload, DataPacket_Kind.RELIABLE, { topic });
 }

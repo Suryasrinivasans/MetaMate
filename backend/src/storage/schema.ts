@@ -148,6 +148,13 @@ export const demoSessions = pgTable(
     assignedTeamMemberId: uuid('assigned_team_member_id').references(() => teamMembers.id, {
       onDelete: 'set null',
     }),
+    /**
+     * Standby Support person booked for a SCHEDULED demo (shown in the lobby and on their dashboard).
+     * Separate from assignedTeamMemberId, which escalation sets to whoever takes the handoff.
+     */
+    supportTeamMemberId: uuid('support_team_member_id').references(() => teamMembers.id, {
+      onDelete: 'set null',
+    }),
     /** Calendar event id for SCHEDULED sessions (provider not chosen yet). */
     calendarEventId: text('calendar_event_id'),
     /** Short, non-sensitive reason when status = FAILED. */
