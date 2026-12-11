@@ -1,4 +1,4 @@
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import type { EscalationStatus } from '@metamate/shared';
 import { db } from './database.js';
 import {
@@ -30,6 +30,20 @@ export async function updateEscalation(
   patch: { status: EscalationStatus; assignedTeamMemberId?: string | null; acceptedAt?: Date; resolvedAt?: Date },
 ): Promise<EscalationRow | undefined> {
   const [row] = await db.update(escalations).set(patch).where(eq(escalations.id, id)).returning();
+  return row;
+}
+
+/** Compare-and-set: updates only while the status is one of `from` (undefined if it was not). */
+export async function updateEscalationIf(
+  id: string,
+  from: readonly EscalationStatus[],
+  patch: { status: EscalationStatus; assignedTeamMemberId?: string | null; acceptedAt?: Date; resolvedAt?: Date },
+): Promise<EscalationRow | undefined> {
+  const [row] = await db
+    .update(escalations)
+    .set(patch)
+    .where(and(eq(escalations.id, id), inArray(escalations.status, [...from])))
+    .returning();
   return row;
 }
 

@@ -7,6 +7,7 @@ import { addMessage, getSessionContext, listMessages } from '../storage/conversa
 import { getSpeaker } from './agentState.js';
 import { toMessage } from './dtoMappers.js';
 import { detectEscalationTrigger } from './escalationTriggers.js';
+import { claimsHumanIdentity, IDENTITY_CLARIFICATION, mentionsPricingCommitment } from './handoffMessages.js';
 import { getKnowledgeText } from './productLearningService.js';
 import { emitAgentStatus, publish } from './sessionHooks.js';
 
@@ -26,9 +27,27 @@ export type ConversationDecision = z.infer<typeof decisionSchema>;
 
 const HISTORY_LIMIT = 16;
 
-/** Pure post-processing of a model decision (exported for tests): low confidence => escalate, never guess. */
+/**
+ * Pure post-processing of a model decision (exported for tests):
+ *  - a reply that states a price, discount or commitment => escalate (only a human may give those);
+ *  - low confidence => escalate, never guess;
+ *  - a reply claiming the AI is a person or a member of the team => replaced.
+ */
 export function applyGuards(decision: ConversationDecision): ConversationDecision {
-  if ((decision.intent === 'ANSWER' || decision.intent === 'SHOW') && decision.confidence < LOW_CONFIDENCE_THRESHOLD) {
+  const answering = decision.intent === 'ANSWER' || decision.intent === 'SHOW';
+  if (answering && mentionsPricingCommitment(decision.reply)) {
+    return {
+      ...decision,
+      intent: 'ESCALATE',
+      reply: '',
+      browserGoal: null,
+      escalation: { category: 'PRICING', reason: 'Reply would have stated pricing or a commitment' },
+    };
+  }
+  if (answering && claimsHumanIdentity(decision.reply)) {
+    decision = { ...decision, reply: IDENTITY_CLARIFICATION };
+  }
+  if (answering && decision.confidence < LOW_CONFIDENCE_THRESHOLD) {
     const category: EscalationCategory = 'UNKNOWN_ANSWER';
     return {
       ...decision,

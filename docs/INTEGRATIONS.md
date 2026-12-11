@@ -9,6 +9,7 @@
 | **Text-to-speech** | **Local Kokoro-82M** (`kokoro-js`, ONNX q8, CPU, voice `af_heart`, 24 kHz) primary; **Gemini TTS** optional fallback | `kokoroClient`, `ttsClient`, `voiceService` | Runs inside the backend process. No cloud TTS key needed. See below. |
 | Room audio/video | LiveKit Cloud via `@livekit/rtc-node` | `livekitAgentClient`, `livekitScreenPublisher`, `voiceService` | Native screen track (CDP screencast -> jpeg-js -> `VideoSource`) and agent voice track. |
 | Calendar | Google Calendar OAuth | `calendarClient`, `teamAvailabilityService` | Free/busy, event creation with invites. |
+| Expert notification | Google Calendar invite (same OAuth, no extra cost) | `expertNotificationService` | "Join live demo now" event, assigned expert as the only attendee. Fallback: `dev:invite` CLI. |
 
 ## TTS design (local Kokoro)
 - **Decision:** TTS runs locally in the backend process (`kokoro-js` 1.2.1, Apache-2.0; model `onnx-community/Kokoro-82M-v1.0-ONNX`, Apache-2.0). No paid or quota-limited TTS API in the default path. OpenAI TTS was removed entirely (code, env, tests).
@@ -21,6 +22,14 @@
 - **Fallback:** Gemini TTS (`TTS_FALLBACK_PROVIDER=gemini`, free tier returns 429 under load). Piper was the planned alternative if `kokoro-js` had failed; not needed.
 - **Tunnel:** the backend is meant to run locally for the demo. Exposing it to a remote frontend needs a tunnel (e.g. ngrok or cloudflared) configured by the operator; nothing creates one automatically. Credentials stay in `backend/.env`.
 
+## Expert escalation and notification
+- **Flow:** escalation -> `pickOwnerNow` (role from `ROLE_FOR_CATEGORY`, AVAILABLE status, calendar free/busy when readable) -> Dev A's `createHumanInvitation` (signed, 30 min, this member and session only) -> ASSIGNED -> agent goes quiet and says it is *inviting* the expert -> `notifyExpert` in the background. One live handoff per session (`handoffCoordinator`); duplicate triggers return the active escalation.
+- **Channel:** a Google Calendar event (now to +30 min) with the expert as the only attendee; Google emails the invite. The description holds the trigger question, product, prospect name, current page and the personal join link. No new package, credential or paid service.
+- **Honesty:** `SENT` only when Google returns an event id; otherwise `FAILED`, `UNCONFIRMED` (no answer in 10 s), `NOT_CONFIGURED` or `SKIPPED_TEST_ADDRESS` (example.com/.org/.net, .test, .invalid, .localhost, malformed). The agent never says the expert was notified or has joined. The outcome is logged and stored in `session_events` as `escalation:notification` `{ escalationId, channel, status }`, **never with the link**.
+- **Fallback (operator on the demo machine):** `npm run dev:invite -w @metamate/backend -- <sessionId> <assignedTeamMemberId>` (member id from `GET /api/demo-sessions/:id/escalations`). Requires `SESSION_JOIN_SECRET` in `backend/.env`; without it the dev secret is per-process, so links also break when the backend restarts.
+- **Trade-off:** the demo calendar's owner can read the link in the event description. Accepted for the hackathon; the link expires after 30 min and only works for that expert while the session is live.
+- **Testing:** unit tests mock the calendar. Seeded team members use example.com and are never emailed; for a live run give one team member a real team inbox (never a customer address).
+
 ## Screen share
 Native LiveKit track is primary; the Hyperbrowser live-view URL is a labelled fallback (`ScreenShareInfo.mode`), never stored.
 
@@ -28,7 +37,7 @@ Native LiveKit track is primary; the Hyperbrowser live-view URL is a labelled fa
 `endDemo` is idempotent: stops voice, stops the CDP screencast, disconnects the agent from the room, closes the browser and Hyperbrowser session. The LiveKit native runtime keeps a Node process alive until `dispose()` is called, so live tests call `dispose()` in teardown instead of relying on forced exit; the long-running server intentionally keeps it.
 
 ## Tests (what each suite really proves)
-- `npm test -w @metamate/backend`: 40 unit tests, no network. TTS providers are mocked (injected synthesizers).
+- `npm test -w @metamate/backend`: unit tests, no network. TTS providers, the calendar and all escalation side effects are mocked (injected dependencies).
 - `npm run test:live -w @metamate/backend`: sequential (Hyperbrowser allows one session), real Hyperbrowser, Groq, Gemini and LiveKit, synthetic data only.
   - **Journey suite:** real providers for conversation/navigation/escalation; TTS is a **mocked fixture** (does not spend quota).
   - **Voice suite:** real LiveKit publication, real Groq STT on a **prerecorded PCM fixture**, and **real local Kokoro** speech. A viewer participant must receive audible (non-silent) agent frames after the question; the test fails if agent audio is missing, a speech failure is recorded, or Gemini TTS was used.

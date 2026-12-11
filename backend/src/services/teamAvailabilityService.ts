@@ -1,4 +1,5 @@
 import type { TeamMemberRole } from '@metamate/shared';
+import { environment } from '../config/environment.js';
 import { createCalendarEvent, getBusyIntervals, isCalendarConfigured } from '../integrations/calendarClient.js';
 import { listTeamMembers } from '../storage/escalationStore.js';
 import type { TeamMemberRow } from '../storage/schema.js';
@@ -38,6 +39,21 @@ export async function pickOwnerNow(role: TeamMemberRole): Promise<OwnerChoice> {
       error: error instanceof Error ? error.message : String(error),
     });
     return { member: ordered[0] ?? null, basis: 'status-only' };
+  }
+}
+
+/**
+ * Is the window free on the demo calendar and (when given) the expert's own calendar?
+ * null = could not be checked (calendar not configured or not readable); callers must not claim either way.
+ */
+export async function isMemberFreeAt(memberEmail: string | null, start: Date, end: Date): Promise<boolean | null> {
+  if (!isCalendarConfigured()) return null;
+  const calendars = [environment.google.calendarId, ...(memberEmail ? [memberEmail] : [])];
+  try {
+    const busy = await getBusyIntervals(start, end, calendars);
+    return !calendars.some((id) => overlaps(busy[id] ?? [], start, end));
+  } catch {
+    return null;
   }
 }
 
