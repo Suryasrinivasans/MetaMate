@@ -232,11 +232,13 @@ export function toSessionEscalation(row: EscalationRow, assignee: TeamMemberRow 
   return { escalation: toEscalation(row), assignee: assignee ? toTeamMemberSummary(assignee) : null };
 }
 
-/** Full transcript with display names, for the joining teammate. */
+/** Full transcript with display names (prospect, MetaMate, teammates). */
 export async function getTranscript(sessionId: string): Promise<ConversationMessage[]> {
   const [rows, ctx] = await Promise.all([listMessages(sessionId), getSessionContext(sessionId)]);
   const names = new Map<string, string>([['AGENT', 'MetaMate'], ['PROSPECT', ctx?.prospect.name ?? 'Prospect']]);
-  return rows.map((r) => toMessage(r, names.get(r.speaker) ?? null));
+  const teammateIds = [...new Set(rows.flatMap((r) => (r.speaker === 'HUMAN' && r.teamMemberId ? [r.teamMemberId] : [])))];
+  const teammates = new Map((await findTeamMembersByIds(teammateIds)).map((m) => [m.id, m.name]));
+  return rows.map((r) => toMessage(r, r.speaker === 'HUMAN' ? (r.teamMemberId ? teammates.get(r.teamMemberId) ?? null : null) : names.get(r.speaker) ?? null));
 }
 
 /** The "handoff panel" for the joining teammate: path covered, trigger, inferred interest, transcript. */

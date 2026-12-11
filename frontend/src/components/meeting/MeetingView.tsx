@@ -30,6 +30,8 @@ interface MeetingViewProps {
   banner?: ReactNode
   /** Extra side panel content, e.g. the expert's hand-off controls. */
   sidePanel?: ReactNode
+  /** Live transcript, shown under the participants. */
+  transcript?: ReactNode
   /** Extra footer controls, e.g. "Talk to a human". */
   extraControls?: ReactNode
   /** Discreet notice when live updates (WebSocket) are interrupted; null when all is well. */
@@ -117,6 +119,7 @@ export default function MeetingView(props: MeetingViewProps) {
               })}
             </ul>
           </section>
+          {props.transcript}
         </aside>
       </div>
 

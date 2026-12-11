@@ -1,4 +1,12 @@
-import type { CreateProductRequest, CreateProductResponse, Product, UpdateProductRequest } from '@metamate/shared'
+import type {
+  CreateProductRequest,
+  CreateProductResponse,
+  Product,
+  ProductKnowledge,
+  ProductLearningStatusResponse,
+  StartLearningResponse,
+  UpdateProductRequest,
+} from '@metamate/shared'
 import { apiRequest, type ApiResult } from './apiClient'
 
 /** Product management API (backend: /api/products). Admin operations; local development only for now. */
@@ -18,4 +26,21 @@ export function createProduct(request: CreateProductRequest): Promise<ApiResult<
 
 export async function updateProduct(productId: string, request: UpdateProductRequest): Promise<Product> {
   return (await apiRequest<Product>(`/products/${encodeURIComponent(productId)}`, { method: 'PATCH', body: request })).data
+}
+
+/**
+ * Starts learning (backend: POST /api/products/:id/learn). 202 `{ started: true }` = running in the
+ * background, poll getLearningStatus; 200 `{ reused: true }` = already learned. 409 LEARNING_IN_PROGRESS.
+ */
+export async function startLearning(productId: string, force = false): Promise<StartLearningResponse> {
+  return (await apiRequest<StartLearningResponse>(`/products/${encodeURIComponent(productId)}/learn`, { method: 'POST', body: { force } })).data
+}
+
+export async function getLearningStatus(productId: string, signal?: AbortSignal): Promise<ProductLearningStatusResponse> {
+  return (await apiRequest<ProductLearningStatusResponse>(`/products/${encodeURIComponent(productId)}/knowledge/status`, { signal })).data
+}
+
+/** Knowledge MetaMate holds for the product (learned + manual). */
+export async function listKnowledge(productId: string, signal?: AbortSignal): Promise<ProductKnowledge[]> {
+  return (await apiRequest<ProductKnowledge[]>(`/products/${encodeURIComponent(productId)}/knowledge`, { signal })).data
 }

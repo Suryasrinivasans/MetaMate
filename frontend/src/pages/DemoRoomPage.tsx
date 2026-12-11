@@ -20,7 +20,10 @@ import { ApiClientError, isAbortError } from '@/services/apiClient'
 import { endDemoSession, getDemoSession, joinDemoSession, startDemoSession } from '@/services/demoSessionApi'
 import { listSessionEscalations, requestEscalation, resolveEscalation } from '@/services/escalationApi'
 import { getProduct } from '@/services/productApi'
+import { listSessionMessages } from '@/services/analyticsApi'
+import TranscriptPanel from '@/components/meeting/TranscriptPanel'
 import type { DemoRoomEntryState } from './DemoRequestPage'
+import type { SessionAnalyticsEntryState } from './SessionAnalyticsPage'
 
 type Phase =
   | { kind: 'lobby' }
@@ -55,7 +58,7 @@ export default function DemoRoomPage() {
   const [entry] = useState(() => (location.state as DemoRoomEntryState | null) ?? null)
   const [joinKey] = useState(() => loadJoinKey(id))
   const meeting = useMeetingState()
-  const { applySession, applyEscalations, applyEscalation, applyEvent } = meeting
+  const { applySession, applyEscalations, applyEscalation, applyMessages, applyEvent } = meeting
   const session = meeting.state.session
   const setSession = applySession
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set())
@@ -84,9 +87,11 @@ export default function DemoRoomPage() {
     const [latest] = await Promise.all([
       refreshSession(),
       joinKey ? listSessionEscalations(id, joinKey).then(applyEscalations) : Promise.resolve(),
+      // Transcript history: lines missed while disconnected are merged in by id.
+      joinKey ? listSessionMessages(id, joinKey).then(applyMessages).catch(() => undefined) : Promise.resolve(),
     ])
     return latest
-  }, [id, joinKey, refreshSession, applyEscalations])
+  }, [id, joinKey, refreshSession, applyEscalations, applyMessages])
 
   // Live updates: one WebSocket for this page (lobby and call), re-synced on every (re)subscription.
   const sessionOver = session ? isTerminalSessionStatus(session.status) : false
@@ -275,9 +280,19 @@ export default function DemoRoomPage() {
         <p className="text-sm text-muted-foreground">
           {session.status === 'FAILED' ? `It stopped because of a problem: ${session.failureReason ?? 'unknown error'}` : 'Thanks for joining.'}
         </p>
-        <Button asChild variant="outline">
-          <Link to="/demo">Start another demo</Link>
-        </Button>
+        <div className="flex flex-wrap justify-center gap-2">
+          {session.status === 'COMPLETED' && (
+            <Button asChild>
+              {/* The join key travels in memory (router state) only, so the report can be authorised. */}
+              <Link to={`/analytics/sessions/${id}`} state={{ joinKey } satisfies SessionAnalyticsEntryState}>
+                View demo insights
+              </Link>
+            </Button>
+          )}
+          <Button asChild variant="outline">
+            <Link to="/demo">Start another demo</Link>
+          </Button>
+        </div>
       </div>,
     )
   }
@@ -379,6 +394,7 @@ export default function DemoRoomPage() {
             ) : null
           }
           extraControls={isProspect ? <TalkToHumanButton disabledReason={talkDisabledReason} onRequest={requestHuman} /> : null}
+          transcript={<TranscriptPanel messages={meeting.messages} />}
           sidePanel={
             phase.role === 'HUMAN' ? (
               <ExpertHandoffPanel item={myHandoff} joinKey={joinKey} onHandBack={resolveHandoff} />

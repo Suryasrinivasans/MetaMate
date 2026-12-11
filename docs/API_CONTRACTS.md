@@ -56,7 +56,12 @@ Backend: `throw new AppError(status, code, message)`; `ErrorCode` is an alias of
 | `GET /api/escalations/:id/handoff-context` | Bearer HUMAN key (assignee) | `HandoffContext` | Live |
 | `GET/POST /api/demo-sessions/:id/follow-up` | Bearer PROSPECT key (+ `BookFollowUpRequest`) | `FollowUpOptions`, `BookFollowUpResponse` (201) | Live |
 | `ws(s)://<backend>/ws` | `subscribe` message with join key | `SessionWebSocketEvent` stream | Live (see WebSocket) |
-| Product knowledge, learning, analytics | (TBD) | `ProductKnowledge`, `DemoAnalytics` | **Proposed** (Dev B) |
+| `GET /api/demo-sessions?limit=1..100` (default 50) | operator Bearer | `DemoSession[]` newest first (400 `VALIDATION_ERROR` outside 1–100) | Live (Phase 4) |
+| `GET /api/demo-sessions/:id/messages` | Bearer PROSPECT/HUMAN key | `ConversationMessage[]` by sequence | Live (Phase 4) |
+| `GET /api/analytics/overview` | operator Bearer | `AnalyticsOverview` | Live (Phase 4) |
+| `GET /api/demo-sessions/:id/analytics` | operator Bearer **or** the session's PROSPECT/HUMAN key (changed: was open) | `DemoAnalytics`; 404 `ANALYTICS_NOT_READY` while generating | Live (Dev B engine) |
+| `POST /api/demo-sessions/:id/analytics/generate` | operator Bearer (changed: was open) | `DemoAnalytics` | Live (Dev B engine) |
+| `POST /api/products/:id/learn` · `GET /api/products/:id/knowledge/status` | `{ force? }` | `StartLearningResponse` (202 started / 200 reused / 409 `LEARNING_IN_PROGRESS`) · `ProductLearningStatusResponse` (now with `coverage`) | Live (Dev B engine) |
 
 ## Products API (Live)
 
@@ -157,6 +162,16 @@ All tokens: one room, `roomJoin`, subscribe + data; never `roomAdmin`/`roomCreat
 - **Needs Dev B change:** `demoOrchestratorService.startDemo` writes `INITIALIZING` then `IN_PROGRESS` directly via `sessionHooks.setStatus`. Sessions are now already `READY` when created, so `READY → INITIALIZING` breaks the state machine. The prospect's **Start demo** button in the meeting calls `POST /:id/start` (`READY → IN_PROGRESS`), so `startDemo` must **not** write status: trigger it after `/start` succeeds (Batch 3 wiring) and only open the browser + join the room via `createAgentConnection`. Use `failDemoSession` on unrecoverable errors, and `onDemoSessionEnded` for cleanup in place of `endDemo`'s status write.
 
 **Frontend (Phase 2 Batch 2):** `/demo` (request) → `/demo/:id` (room). The join key is kept in `sessionStorage` for that tab only (cleared on end); LiveKit tokens are never stored. The room shows the agent's `screen_share` track in the main stage (`components/meeting/ProductScreen.tsx`) and a truthful waiting state until the agent joins. Status comes from the session WebSocket (Phase 3); a 5 s poll runs only while live updates are down.
+
+## Phase 4: session list, insights and learning status (Live)
+Files: `routes/demoSessionRoutes.ts`, `services/analyticsOverviewService.ts`, `storage/analyticsOverviewStore.ts`; Dev B's `routes/analyticsRoutes.ts` and `routes/productKnowledgeRoutes.ts` (auth and one field only, engines unchanged).
+
+- **Session list** (`GET /api/demo-sessions`): operator only, `no-store`, `limit` validated 1–100. Returns the public `DemoSession` DTO only: no join keys, tokens, room secrets or prospect contact details.
+- **Overview** (`GET /api/analytics/overview`): operator only. Counts come from recorded rows: demos run (sessions with `startedAt`), duration (`endedAt − startedAt`, else the report), handled by MetaMate vs human assisted (an escalation with `acceptedAt`, i.e. the expert really joined), escalations by category, unanswered (`UNAVAILABLE` hand-offs), follow-ups booked (calendar event). Clients are grouped by email server-side; the email is never returned. **No engagement, sentiment, satisfaction or conversion scores** are computed or returned.
+- **Session report** (`GET /api/demo-sessions/:id/analytics`): the prospect can open their own report from the end screen with the join key they already hold; operators use the operator key. Other callers get 401.
+- **Transcript history** (`GET /:id/messages`): lets a (re)joining participant load the conversation so far; live updates keep arriving as `conversation:message` on the existing WebSocket (no new socket). HUMAN speaker names are resolved from the team table.
+- **Learning status** gains `coverage: { pagesAnalysed, pagesSkipped } | null` (null for products learned before coverage was stored).
+- **Known gap (Dev B, not changed in Phase 4):** `/api/products/:id/learn` and `/api/demo-sessions/:id/runtime/*` (`message`, `human-message`, `transcribe`, `view`, `start`, `end`) have **no authorisation**. Acceptable on localhost only; a public deployment must put them behind the operator key or a join key first (`runtime/view` can return the Hyperbrowser live-view URL in fallback mode).
 
 ## DTOs and what they deliberately hide
 

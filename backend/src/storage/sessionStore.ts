@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import type { SessionStatus } from '@metamate/shared';
 import { db } from './database.js';
 import { demoSessions, prospects, type DemoSessionRow, type NewDemoSessionRow, type NewProspectRow, type ProspectRow } from './schema.js';
@@ -46,4 +46,9 @@ export async function updateSessionStatusIf(
     .where(and(eq(demoSessions.id, id), eq(demoSessions.status, from)))
     .returning();
   return row ?? null;
+}
+
+/** Newest sessions first (operator dashboard). */
+export async function listRecentSessions(limit: number): Promise<DemoSessionRow[]> {
+  return db.select().from(demoSessions).orderBy(desc(demoSessions.createdAt)).limit(limit);
 }

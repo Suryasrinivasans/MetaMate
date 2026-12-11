@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer } from 'react'
 import {
   isActiveEscalationStatus,
   type AgentStatus,
+  type ConversationMessage,
   type DemoSession,
   type Escalation,
   type EscalationStatus,
@@ -31,6 +32,8 @@ export interface MeetingState {
   agentStatus: AgentStatus | null
   /** Escalation that was just resolved live: show "MetaMate is resuming" briefly. */
   resumingId: string | null
+  /** Transcript lines by id (REST history + conversation:message events; duplicates collapse). */
+  messages: Record<string, ConversationMessage>
 }
 
 type Action =
@@ -39,6 +42,7 @@ type Action =
   | { type: 'escalation'; escalation: Escalation; assignee: TeamMemberSummary | null | undefined; live: boolean }
   | { type: 'agent'; status: AgentStatus }
   | { type: 'resumingDone'; id: string }
+  | { type: 'messages'; items: ConversationMessage[] }
 
 function mergeSession(current: DemoSession | null, next: DemoSession): DemoSession {
   if (!current) return next
@@ -82,6 +86,13 @@ function reducer(state: MeetingState, action: Action): MeetingState {
       return { ...state, agentStatus: action.status }
     case 'resumingDone':
       return state.resumingId === action.id ? { ...state, resumingId: null } : state
+    case 'messages': {
+      const fresh = action.items.filter((m) => m.id && !state.messages[m.id])
+      if (fresh.length === 0) return state
+      const messages = { ...state.messages }
+      for (const m of fresh) messages[m.id] = m
+      return { ...state, messages }
+    }
   }
 }
 
@@ -95,6 +106,10 @@ export interface MeetingStateApi {
   applyEscalations: (items: SessionEscalation[]) => void
   /** `live` = this is a fresh change (WebSocket event or our own action's response). */
   applyEscalation: (item: SessionEscalation, live: boolean) => void
+  /** Transcript lines (history or live); already-known ids are ignored. */
+  applyMessages: (items: ConversationMessage[]) => void
+  /** Transcript in conversation order (by sequence). */
+  messages: ConversationMessage[]
   /**
    * Applies one WebSocket event. Returns true when state needs a REST re-sync (e.g. an escalation
    * names an assignee we have no public summary for).
@@ -103,7 +118,7 @@ export interface MeetingStateApi {
 }
 
 export function useMeetingState(): MeetingStateApi {
-  const [state, dispatch] = useReducer(reducer, { session: null, escalations: {}, agentStatus: null, resumingId: null })
+  const [state, dispatch] = useReducer(reducer, { session: null, escalations: {}, agentStatus: null, resumingId: null, messages: {} })
 
   useEffect(() => {
     if (!state.resumingId) return
@@ -118,6 +133,8 @@ export function useMeetingState(): MeetingStateApi {
     (item: SessionEscalation, live: boolean) => dispatch({ type: 'escalation', escalation: item.escalation, assignee: item.assignee, live }),
     [],
   )
+
+  const applyMessages = useCallback((items: ConversationMessage[]) => dispatch({ type: 'messages', items }), [])
 
   const escalations = state.escalations
   const applyEvent = useCallback(
@@ -149,8 +166,11 @@ export function useMeetingState(): MeetingStateApi {
           // An assignee we have never seen a summary for (e.g. we missed escalation:assigned): re-sync.
           return Boolean(escalation.assignedTeamMemberId && !escalations[escalation.id]?.assignee)
         }
+        case 'conversation:message':
+          if (event.payload?.id) dispatch({ type: 'messages', items: [event.payload] })
+          return false
         default:
-          // Transcript, browser, analytics and human:* events are not needed here (LiveKit shows who is in the call).
+          // Browser, analytics and human:* events are not needed here (LiveKit shows who is in the call).
           return false
       }
     },
@@ -170,5 +190,7 @@ export function useMeetingState(): MeetingStateApi {
     [state.escalations],
   )
 
-  return { state, current, hasActiveEscalation, applySession, applyEscalations, applyEscalation, applyEvent }
+  const messages = useMemo(() => Object.values(state.messages).sort((a, b) => a.sequence - b.sequence), [state.messages])
+
+  return { state, current, hasActiveEscalation, applySession, applyEscalations, applyEscalation, applyMessages, messages, applyEvent }
 }

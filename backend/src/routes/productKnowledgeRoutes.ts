@@ -1,10 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { KNOWLEDGE_KINDS, type ApiSuccessResponse, type ProductKnowledge } from '@metamate/shared';
+import { KNOWLEDGE_KINDS, type ApiSuccessResponse, type ProductKnowledge, type ProductLearningStatusResponse } from '@metamate/shared';
 import { AppError } from '../middleware/errorHandler.js';
 import { addManualKnowledge, getProductById, listKnowledge } from '../storage/productKnowledgeStore.js';
 import type { ProductKnowledgeRow } from '../storage/schema.js';
-import { isPartialCoverage } from '../services/productLearningService.js';
+import { isPartialCoverage, type LearningCoverage } from '../services/productLearningService.js';
 
 export const productKnowledgeRoutes = Router({ mergeParams: true });
 
@@ -17,6 +17,13 @@ const createSchema = z.strictObject({
 
 function toDto(row: ProductKnowledgeRow): ProductKnowledge {
   return { ...row, createdAt: row.createdAt.toISOString() };
+}
+
+/** Pages analysed/skipped by the last run (stored on every learned row's metadata). */
+function coverageOf(rows: ProductKnowledgeRow[]): ProductLearningStatusResponse['coverage'] {
+  const learned = rows.find((r) => r.source === 'LEARNED');
+  const coverage = (learned?.metadata as { coverage?: LearningCoverage } | null)?.coverage;
+  return coverage ? { pagesAnalysed: coverage.pagesAnalysed, pagesSkipped: coverage.pagesSkipped } : null;
 }
 
 function productId(value: unknown): string {
@@ -55,8 +62,9 @@ productKnowledgeRoutes.get('/status', async (req, res) => {
       knowledgeCount: rows.length,
       /** True when the last learning run skipped pages the AI could not analyse. */
       partial: isPartialCoverage(rows),
+      coverage: coverageOf(rows),
     },
-  } satisfies ApiSuccessResponse<unknown>);
+  } satisfies ApiSuccessResponse<ProductLearningStatusResponse>);
 });
 
 function param(req: { params: unknown }, name: string): unknown {
