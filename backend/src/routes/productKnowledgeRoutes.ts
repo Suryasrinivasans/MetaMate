@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { KNOWLEDGE_KINDS, type ApiSuccessResponse, type ProductKnowledge, type ProductLearningStatusResponse } from '@metamate/shared';
 import { AppError } from '../middleware/errorHandler.js';
+import { requireOperator } from '../middleware/operatorAuth.js';
 import { addManualKnowledge, getProductById, listKnowledge } from '../storage/productKnowledgeStore.js';
 import type { ProductKnowledgeRow } from '../storage/schema.js';
 import { isPartialCoverage, type LearningCoverage } from '../services/productLearningService.js';
@@ -39,7 +40,8 @@ productKnowledgeRoutes.get('/', async (req, res) => {
   res.json(body);
 });
 
-productKnowledgeRoutes.post('/', async (req, res) => {
+/** Operator only: manual knowledge is repeated to prospects by the agent, so writes must be trusted. */
+productKnowledgeRoutes.post('/', requireOperator, async (req, res) => {
   const id = productId(param(req, 'productId'));
   if (!(await getProductById(id))) throw new AppError(404, 'NOT_FOUND', 'Product not found');
   const parsed = createSchema.safeParse(req.body);
