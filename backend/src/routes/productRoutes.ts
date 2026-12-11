@@ -7,13 +7,14 @@ import type {
   Product,
   UpdateProductRequest,
 } from '@metamate/shared';
+import { requireOperator } from '../middleware/operatorAuth.js';
 import { validate } from '../middleware/validateRequest.js';
 import { createProduct, getProduct, listProducts, updateProduct } from '../services/productService.js';
 import { MAX_PRODUCT_URL_LENGTH, parseProductUrl } from '../utils/normalizeUrl.js';
 
 /**
- * Product management API (Dev A). ADMIN operations with NO authentication yet:
- * local development only; do not deploy publicly until access control exists.
+ * Product management API (Dev A). Reads are public (the demo request page lists products);
+ * writes (create, edit URL or test credentials) need the operator key when OPERATOR_API_KEY is set.
  */
 export const productRoutes = Router();
 
@@ -64,7 +65,7 @@ const productIdParamsSchema = z.object({ id: z.uuid({ error: 'Product id must be
 
 // ---------- Routes ----------
 
-productRoutes.post('/', async (req, res) => {
+productRoutes.post('/', requireOperator, async (req, res) => {
   const input = validate(createProductSchema, req.body);
   const result = await createProduct(input);
   const body: ApiSuccessResponse<CreateProductResponse> = {
@@ -88,7 +89,7 @@ productRoutes.get('/:id', async (req, res) => {
   res.json(body);
 });
 
-productRoutes.patch('/:id', async (req, res) => {
+productRoutes.patch('/:id', requireOperator, async (req, res) => {
   const { id } = validate(productIdParamsSchema, req.params);
   const input = validate(updateProductSchema, req.body);
   const body: ApiSuccessResponse<Product> = {

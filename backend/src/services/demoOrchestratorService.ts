@@ -5,7 +5,7 @@ import { prewarmSpeech } from '../integrations/ttsClient.js';
 import { connectAgent, disconnectAgent, getConnection, onParticipantChange } from '../integrations/livekitAgentClient.js';
 import { groqJson } from '../integrations/aiProviderClient.js';
 import { AppError } from '../middleware/errorHandler.js';
-import { BROWSER_PLANNER_SYSTEM, RECAP_SYSTEM } from '../prompts/prompts.js';
+import { BROWSER_PLANNER_SYSTEM, RECAP_SYSTEM, TOUR_NARRATION_SYSTEM, TOUR_PLAN_SYSTEM } from '../prompts/prompts.js';
 import { getSessionContext, listMessages } from '../storage/conversationStore.js';
 import { setSessionCalendarEvent } from '../storage/escalationStore.js';
 import { logger } from '../utils/logger.js';
@@ -15,6 +15,7 @@ import {
   observe,
   performAction,
   startBrowserSession,
+  loginBrowserSession,
   stopBrowserSession,
   type ActionResult,
   type BrowserAction,
@@ -23,18 +24,39 @@ import { generateAnalytics } from './analyticsService.js';
 import { agentSay, decide, recordUtterance } from './conversationService.js';
 import { escalate, handoffs, resolveEscalation, setHandoffResumeHandler } from './escalationService.js';
 import { buildResumeLine, createHandback, type HandbackResult, type RecapDeps } from './handback.js';
-import { composeResumeLine, isContinueCue } from './handoffMessages.js';
+import { composeResumeLine, isContinueCue, isFillerUtterance } from './handoffMessages.js';
 import { getEscalation } from '../storage/escalationStore.js';
 import { handleRescheduleReply, rescheduleDeps } from './followUpScheduler.js';
 import { teamMemberIdFromIdentity, type ParticipantInfo } from './handoffCoordinator.js';
-import { learnProduct } from './productLearningService.js';
+import { getKnowledgeText } from './productLearningService.js';
+import { runTour, stopTour, tourActivity, type TourModule } from './demoTourService.js';
 import { emitAgentStatus, emitLifecycle, emitSessionError, publish, setStatus } from './sessionHooks.js';
 import { startScreenShare, stopScreenShare } from './screenShareService.js';
-import { startVoice, stopVoice } from './voiceService.js';
+import { startVoice, stopVoice, whenSpeechIdle } from './voiceService.js';
 import { findNextSlots, scheduleMeeting } from './teamAvailabilityService.js';
 import { getSpeaker, isSessionQuiet as isQuiet, setSessionStatusQuiet } from './agentState.js';
 
 const MAX_BROWSER_STEPS = 5;
+
+/** Tests can switch the guided tour off without touching the environment. */
+let tourOverride: boolean | null = null;
+export function setTourEnabledOverride(enabled: boolean | null): void {
+  tourOverride = enabled;
+}
+const tourEnabled = (): boolean => tourOverride ?? environment.demoTour;
+
+/** One browser action sequence at a time per session (the tour and a prospect request share the page). */
+const browserLocks = new Map<string, Promise<unknown>>();
+async function withBrowserLock<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+  const previous = browserLocks.get(sessionId) ?? Promise.resolve();
+  const run = previous.catch(() => undefined).then(fn);
+  browserLocks.set(sessionId, run);
+  try {
+    return await run;
+  } finally {
+    if (browserLocks.get(sessionId) === run) browserLocks.delete(sessionId);
+  }
+}
 
 const plannerSchema = z.object({
   action: z.enum(['click', 'fill', 'navigate', 'scroll', 'go_back', 'done']).catch('done'),
@@ -97,8 +119,14 @@ async function idleIfSilent(sessionId: string): Promise<void> {
   if (!getSpeaker(sessionId)) await emitAgentStatus(sessionId, 'IDLE');
 }
 
-function greetingText(prospectName: string, productName: string): string {
-  return `Hi ${prospectName}, I'm MetaMate, an AI assistant. I'll walk you through ${productName}. What would you like to see first?`;
+/** Sessions whose browser is still on the login page: the agent signs in on screen after greeting. */
+const pendingLogin = new Map<string, string>();
+
+function greetingText(prospectName: string, productName: string, signingIn = false): string {
+  const signIn = signingIn ? " First, I'll sign in with our demo account." : '';
+  return tourEnabled()
+    ? `Hi ${prospectName}, I'm MetaMate, an AI assistant. I'll give you a guided tour of ${productName}, module by module. Feel free to stop me at any time with a question.${signIn}`
+    : `Hi ${prospectName}, I'm MetaMate, an AI assistant. I'll walk you through ${productName}. What would you like to see first?`;
 }
 
 /** Phase-1 contract for Dev A: AI joins the session and greets. Voice joins the room in voiceService. */
@@ -121,12 +149,104 @@ export async function startAgent(sessionId: string): Promise<void> {
     // Expert join detection needs only the agent's room connection (screen share also opens it), not voice.
     await watchParticipants(sessionId, ctx.session.roomName);
   }
-  await agentSay(sessionId, greetingText(ctx.prospect.name, ctx.product.name));
+  const loginProductId = pendingLogin.get(sessionId);
+  pendingLogin.delete(sessionId);
+  await agentSay(sessionId, greetingText(ctx.prospect.name, ctx.product.name, Boolean(loginProductId)));
+  if (loginProductId && hasBrowser(sessionId)) {
+    // Sign in on the shared screen while the greeting plays, so the prospect watches the login.
+    const loggedIn = await withBrowserLock(sessionId, () => loginBrowserSession(sessionId, loginProductId)).catch(() => false);
+    logger.info('Test-account login', { sessionId, loggedIn });
+    if (loggedIn === false) await agentSay(sessionId, "I couldn't sign in automatically, so I'll show what's available from here.");
+  }
   await idleIfSilent(sessionId);
+  if (tourEnabled() && hasBrowser(sessionId)) startGuidedTour(sessionId, ctx.product.id, ctx.product.name);
+}
+
+/** Starts the guided tour in the background (best effort; never blocks or fails the demo). */
+function startGuidedTour(sessionId: string, productId: string, productName: string): void {
+  void runTour(sessionId, {
+    productName,
+    planModules: () => planTourModules(sessionId, productId, productName),
+    navigateTo: async (goal, shouldStop) => (await runBrowserGoal(sessionId, goal, shouldStop)).verified,
+    openModule: (module) => clickModuleLink(sessionId, module.title),
+    narrate: (module) => narrateModule(sessionId, productId, module),
+    say: (text) => agentSay(sessionId, text),
+    waitSpeechIdle: () => whenSpeechIdle(sessionId),
+    isBlocked: () => isQuiet(sessionId) || Boolean(handoffs.get(sessionId)) || Boolean(handoffs.getRescheduleOffer(sessionId)),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    now: () => Date.now(),
+  })
+    .then((presented) => logger.info('Guided tour finished', { sessionId, presented }))
+    .catch(() => undefined);
+}
+
+const tourPlanSchema = z.object({
+  modules: z.array(z.object({ title: z.string().default(''), goal: z.string().nullable().default(null) })).catch([]),
+});
+
+async function planTourModules(sessionId: string, productId: string, productName: string): Promise<TourModule[]> {
+  const obs = await observe(sessionId);
+  const nav = obs.elements
+    .filter((e) => (e.kind === 'nav' || e.kind === 'link') && e.text.trim())
+    .map((e) => e.text.trim().slice(0, 40))
+    .slice(0, 40);
+  const knowledge = await getKnowledgeText(productId, 2000).catch(() => '');
+  try {
+    const plan = tourPlanSchema.parse(
+      await groqJson<unknown>([
+        { role: 'system', content: TOUR_PLAN_SYSTEM },
+        {
+          role: 'user',
+          content: `Product: ${productName}\nProduct notes:\n${knowledge}\n<page_content>\nCurrent page: ${obs.title} (${obs.url})\nText: ${obs.text.slice(0, 1200)}\nNavigation labels: ${JSON.stringify(nav)}\n</page_content>`,
+        },
+      ]),
+    );
+    if (plan.modules.length > 0) return plan.modules;
+  } catch (error) {
+    logger.warn('Tour planning failed; presenting the current page only', { sessionId, error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
+  }
+  return [{ title: obs.title || productName, goal: null }];
+}
+
+/**
+ * Fast path for tour navigation: clicks the menu or link whose label matches the module title,
+ * with no AI calls. Returns false (the caller then falls back to the AI browser loop) when no
+ * label matches or the click did not visibly change the page.
+ */
+async function clickModuleLink(sessionId: string, title: string): Promise<boolean> {
+  const want = title.trim().toLowerCase();
+  if (!want) return false;
+  return withBrowserLock(sessionId, async () => {
+    const obs = await observe(sessionId);
+    const links = obs.elements.filter((e) => e.kind === 'nav' || e.kind === 'link');
+    const match =
+      links.find((e) => e.text.trim().toLowerCase() === want) ??
+      links.find((e) => {
+        const text = e.text.trim().toLowerCase();
+        return text.length >= 3 && (want.startsWith(text) || text.startsWith(want));
+      });
+    if (!match) return false;
+    const result = await performAction(sessionId, { type: 'click', index: match.index }).catch(() => null);
+    return Boolean(result?.verified);
+  });
+}
+
+async function narrateModule(sessionId: string, productId: string, module: TourModule): Promise<string> {
+  const obs = await observe(sessionId);
+  const knowledge = await getKnowledgeText(productId, 1500).catch(() => '');
+  const out = await groqJson<{ narration?: unknown }>([
+    { role: 'system', content: TOUR_NARRATION_SYSTEM },
+    {
+      role: 'user',
+      content: `Module: ${module.title}\nProduct notes:\n${knowledge}\n<page_content>\nURL: ${obs.url}\nTitle: ${obs.title}\nText: ${obs.text.slice(0, 1800)}\n</page_content>`,
+    },
+  ]);
+  return typeof out.narration === 'string' ? out.narration.trim().slice(0, 600) : '';
 }
 
 /** Safe to call twice. */
 export async function stopAgent(sessionId: string): Promise<void> {
+  stopTour(sessionId);
   await stopVoice(sessionId);
   handoffs.clearSession(sessionId);
   setSessionStatusQuiet(sessionId, false);
@@ -138,7 +258,8 @@ export async function startDemo(sessionId: string): Promise<{ liveUrl: string | 
   if (!ctx) throw new AppError(404, 'SESSION_NOT_FOUND', 'Demo session not found');
   const { product, session } = ctx;
   // Synthesize the greeting while the browser starts (~1 min), so the agent speaks as soon as it joins.
-  void prewarmSpeech(sessionId, greetingText(ctx.prospect.name, product.name));
+  const hasTestAccount = Boolean(product.testUsername && product.testPasswordEncrypted);
+  void prewarmSpeech(sessionId, greetingText(ctx.prospect.name, product.name, hasTestAccount));
 
   try {
     await setStatus(sessionId, 'INITIALIZING');
@@ -149,16 +270,14 @@ export async function startDemo(sessionId: string): Promise<{ liveUrl: string | 
       logger.warn('Kokoro not ready; voice will use the fallback provider or text only', { sessionId });
     }
 
-    // Reuses stored knowledge when the product was already learned.
-    await learnProduct(product.id).catch((error: unknown) => {
-      if (error instanceof AppError && error.code === 'LEARNING_IN_PROGRESS') return;
-      logger.warn('Continuing demo without fresh product knowledge', { sessionId });
-    });
+    // The demo never waits for product learning (it takes minutes and needs the only browser slot):
+    // stored knowledge is used when there is some; otherwise the agent works from the live page.
 
-    const { liveUrl, state, loggedIn } = await startBrowserSession(sessionId, product.id);
+    // Open on the login page and share it first; the agent signs in on screen after its greeting.
+    const { liveUrl, state } = await startBrowserSession(sessionId, product.id, { deferLogin: true });
+    if (hasTestAccount) pendingLogin.set(sessionId, product.id);
     const screenShare = await startScreenShare(sessionId, session.roomName);
     await publish(sessionId, 'browser:ready', { state, screenShare });
-    if (loggedIn !== null) logger.info('Test-account login', { sessionId, loggedIn });
 
     await setStatus(sessionId, 'READY');
     await emitLifecycle(sessionId, 'session:ready');
@@ -180,8 +299,20 @@ export async function handleProspectText(sessionId: string, text: string): Promi
   return handleProspectMessage(sessionId, text);
 }
 
-/** Handles one prospect utterance end to end and returns what the agent said. */
+/** Handles one prospect utterance end to end and returns what the agent said. Pauses the guided tour meanwhile. */
 export async function handleProspectMessage(sessionId: string, text: string): Promise<{ reply: string; intent: string }> {
+  // "Thank you." / "so" alone: nothing to answer, and often speech-to-text noise. Not recorded, no reply,
+  // and the tour keeps going.
+  if (isFillerUtterance(text)) return { reply: '', intent: 'IGNORED' };
+  tourActivity(sessionId, 'start');
+  try {
+    return await answerProspect(sessionId, text);
+  } finally {
+    tourActivity(sessionId, 'end');
+  }
+}
+
+async function answerProspect(sessionId: string, text: string): Promise<{ reply: string; intent: string }> {
   if (isQuiet(sessionId)) {
     // A human is handling the conversation: record, but do not answer.
     const ctx = await getSessionContext(sessionId);
@@ -259,11 +390,27 @@ export async function handleProspectMessage(sessionId: string, text: string): Pr
  * enforces policy and verifies the effect. Success is claimed only after a verified action.
  */
 async function pursueBrowserGoal(sessionId: string, goal: string): Promise<string> {
+  const { verified, narration, failure } = await runBrowserGoal(sessionId, goal);
+  if (verified) return narration || "Here's what that looks like.";
+  return `I wasn't able to do that on screen (${failure || 'I could not find the right control'}). Would you like me to describe it instead?`;
+}
+
+/** Runs the plan-act loop under the session's browser lock. `shouldStop` ends it between steps (tour interrupted). */
+async function runBrowserGoal(
+  sessionId: string,
+  goal: string,
+  shouldStop: () => boolean = () => false,
+): Promise<{ verified: boolean; narration: string; failure: string }> {
+  return withBrowserLock(sessionId, () => browserGoalSteps(sessionId, goal, shouldStop));
+}
+
+async function browserGoalSteps(sessionId: string, goal: string, shouldStop: () => boolean): Promise<{ verified: boolean; narration: string; failure: string }> {
   let lastNarration = '';
   let anyVerified = false;
   let lastFailure = '';
   let failures = 0;
   for (let step = 0; step < MAX_BROWSER_STEPS; step++) {
+    if (shouldStop()) break;
     const obs = await observe(sessionId);
     const plan = plannerSchema.parse(
       await groqJson<unknown>([
@@ -304,8 +451,7 @@ async function pursueBrowserGoal(sessionId: string, goal: string): Promise<strin
     }
   }
 
-  if (anyVerified) return lastNarration || "Here's what that looks like.";
-  return `I wasn't able to do that on screen (${lastFailure || 'I could not find the right control'}). Would you like me to describe it instead?`;
+  return { verified: anyVerified, narration: lastNarration, failure: lastFailure };
 }
 
 async function scheduleFollowUp(sessionId: string, fallbackReply: string): Promise<string> {

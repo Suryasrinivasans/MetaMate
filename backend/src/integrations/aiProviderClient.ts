@@ -40,7 +40,7 @@ async function withRetry<T>(label: string, fn: () => Promise<T>): Promise<T> {
       return await fn();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      const retryable = /429|rate|503|overloaded|timeout|ECONNRESET|json_validate_failed/i.test(message);
+      const retryable = /429|rate|503|overloaded|timeout|ECONNRESET|json_validate_failed/i.test(message) && !/tokens per day|requests per day|\(TPD\)|\(RPD\)/i.test(message);
       if (attempt >= 4 || !retryable) {
         logger.error(`${label} failed`, { error: message.slice(0, 300) });
         throw new AppError(502, 'AI_PROVIDER_ERROR', `${label} failed`);
@@ -105,18 +105,47 @@ async function geminiRaw(input: GeminiInput, json: boolean): Promise<string> {
   return response.text ?? '';
 }
 
+/** Models whose daily token cap (TPD) is used up, with the time they may be tried again. */
+const groqExhaustedUntil = new Map<string, number>();
+const isDailyLimit = (message: string): boolean => /tokens per day|\(TPD\)|requests per day|\(RPD\)/i.test(message);
+
 export async function groqChat(messages: ChatMessage[], options: { json?: boolean; maxTokens?: number } = {}): Promise<string> {
-  const completion = await withRetry('Groq chat', () =>
-    getGroq().chat.completions.create({
-      model: environment.groqChatModel,
-      messages,
-      temperature: 0.4,
-      reasoning_effort: 'low' as const,
-      max_tokens: options.maxTokens ?? 1200,
-      ...(options.json ? { response_format: { type: 'json_object' as const } } : {}),
-    }),
-  );
-  return completion.choices[0]?.message?.content ?? '';
+  const models = [...new Set([environment.groqChatModel, environment.groqFallbackChatModel])];
+  const usable = models.filter((m) => (groqExhaustedUntil.get(m) ?? 0) <= Date.now());
+  const candidates = usable.length > 0 ? usable : models;
+  for (const [i, model] of candidates.entries()) {
+    const isLast = i === candidates.length - 1;
+    const create = () =>
+      getGroq().chat.completions.create({
+        model,
+        messages,
+        temperature: 0.4,
+        reasoning_effort: 'low' as const,
+        max_tokens: options.maxTokens ?? 1200,
+        ...(options.json ? { response_format: { type: 'json_object' as const } } : {}),
+      });
+    try {
+      // A daily cap will not clear in seconds: skip the retries and go straight to the next model.
+      const completion = await (isLast ? withRetry('Groq chat', create) : create());
+      return completion.choices[0]?.message?.content ?? '';
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (isLast) throw error instanceof AppError ? error : new AppError(502, 'AI_PROVIDER_ERROR', 'Groq chat failed');
+      if (isDailyLimit(message)) {
+        groqExhaustedUntil.set(model, Date.now() + 10 * 60_000);
+        logger.warn('Groq model hit its daily limit; using the fallback model', { model });
+        continue;
+      }
+      // Any other error: retry normally on this model before giving up on it.
+      try {
+        const completion = await withRetry('Groq chat', create);
+        return completion.choices[0]?.message?.content ?? '';
+      } catch {
+        continue;
+      }
+    }
+  }
+  throw new AppError(502, 'AI_PROVIDER_ERROR', 'Groq chat failed');
 }
 
 export async function groqJson<T>(messages: ChatMessage[]): Promise<T> {

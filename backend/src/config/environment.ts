@@ -92,6 +92,8 @@ const environmentSchema = z.object({
   GEMINI_FALLBACK_MODEL: z.string().default('gemini-3.5-flash-lite'),
   GROQ_API_KEY: z.string().optional(),
   GROQ_CHAT_MODEL: z.string().default('openai/gpt-oss-20b'),
+  // Groq daily token limits are per model: when the main model hits its daily cap, use this one.
+  GROQ_FALLBACK_CHAT_MODEL: z.string().default('openai/gpt-oss-120b'),
   GROQ_STT_MODEL: z.string().default('whisper-large-v3-turbo'),
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),
@@ -100,6 +102,8 @@ const environmentSchema = z.object({
   GOOGLE_CALENDAR_ID: z.string().default('primary'),
   // LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET are declared once above and shared by
   // Dev A's livekitClient (rooms, participant tokens) and Dev B's agent (screen + voice publishing).
+  /** Guided tour after the greeting: on = MetaMate walks through every module by itself. */
+  DEMO_TOUR: z.enum(['on', 'off']).default('on'),
   TTS_PROVIDER: z.enum(['kokoro', 'gemini']).default('kokoro'),
   TTS_FALLBACK_PROVIDER: z.enum(['kokoro', 'gemini', 'none']).default('gemini'),
   KOKORO_MODEL: z.string().default('onnx-community/Kokoro-82M-v1.0-ONNX'),
@@ -131,6 +135,7 @@ export const environment = {
   geminiFallbackModel: parsed.data.GEMINI_FALLBACK_MODEL,
   groqApiKey: parsed.data.GROQ_API_KEY,
   groqChatModel: parsed.data.GROQ_CHAT_MODEL,
+  groqFallbackChatModel: parsed.data.GROQ_FALLBACK_CHAT_MODEL,
   groqSttModel: parsed.data.GROQ_STT_MODEL,
   google: {
     clientId: parsed.data.GOOGLE_CLIENT_ID,
@@ -166,4 +171,5 @@ export const environment = {
   sessionJoinSecret: parsed.data.SESSION_JOIN_SECRET,
   /** undefined when not configured. Never log or serialise this value. */
   operatorApiKey: parsed.data.OPERATOR_API_KEY,
+  demoTour: parsed.data.DEMO_TOUR === 'on',
 } as const;
