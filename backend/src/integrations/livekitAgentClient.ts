@@ -53,6 +53,10 @@ export async function connectAgent(roomName: string): Promise<AgentConnection> {
   return connection;
 }
 
+/** Screen-share encoding limits (bits per second, frames per second). */
+const SCREEN_MAX_BITRATE = 3_000_000n;
+const SCREEN_MAX_FPS = 10;
+
 /** Publishes a video track backed by a VideoSource the caller feeds with frames. */
 export async function publishVideo(connection: AgentConnection, width: number, height: number): Promise<VideoSource> {
   if (connection.videoSource) return connection.videoSource;
@@ -60,7 +64,15 @@ export async function publishVideo(connection: AgentConnection, width: number, h
   const track = LocalVideoTrack.createVideoTrack('product-screen', source);
   const publication = await connection.room.localParticipant!.publishTrack(
     track,
-    new TrackPublishOptions({ source: TrackSource.SOURCE_SCREENSHARE }),
+    new TrackPublishOptions({
+      source: TrackSource.SOURCE_SCREENSHARE,
+      // A web page is text-heavy screen content: one sharp layer instead of the low-bitrate camera
+      // defaults. No simulcast (viewers would get a blurry low layer), a bitrate cap that keeps text
+      // crisp at 720p, and drop frames rather than resolution when bandwidth is short.
+      simulcast: false,
+      videoEncoding: { maxBitrate: SCREEN_MAX_BITRATE, maxFramerate: SCREEN_MAX_FPS },
+      degradationPreference: 2, // DegradationPreference.MAINTAIN_RESOLUTION
+    }),
   );
   connection.videoSource = source;
   connection.videoTrackSid = publication.sid ?? null;

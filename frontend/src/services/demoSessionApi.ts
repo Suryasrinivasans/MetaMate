@@ -1,4 +1,6 @@
 import type {
+  BookFollowUpResponse,
+  FollowUpOptions,
   ConversationMessage,
   CreateDemoSessionRequest,
   CreateDemoSessionResponse,
@@ -65,9 +67,9 @@ export async function getTranscript(sessionId: string, joinKey: string, signal?:
   return (await apiRequest<ConversationMessage[]>(path(sessionId, '/transcript'), { method: 'POST', body: { joinKey }, signal, auth: 'none' })).data
 }
 
-export async function listEscalations(sessionId: string, joinKey: string, signal?: AbortSignal): Promise<Escalation[]> {
-  // The API returns { escalation, assignee } pairs; the meeting UI only needs the escalation.
-  return (await apiRequest<SessionEscalation[]>(path(sessionId, '/escalations'), { signal, auth: { joinKey } })).data.map((item) => item.escalation)
+/** Newest first, each with the assignee's public summary (no email). */
+export async function listEscalations(sessionId: string, joinKey: string, signal?: AbortSignal): Promise<SessionEscalation[]> {
+  return (await apiRequest<SessionEscalation[]>(path(sessionId, '/escalations'), { signal, auth: { joinKey } })).data
 }
 
 /** Prospect's typed question. The reply also arrives as a conversation event. */
@@ -110,4 +112,14 @@ export async function resolveEscalation(escalationId: string, joinKey: string): 
 /** Signed-in Support: their personal join key for a handoff assigned to them. */
 export async function issueHandoffJoinKey(escalationId: string): Promise<IssuedJoinKey> {
   return (await apiRequest<IssuedJoinKey>(`/escalations/${encodeURIComponent(escalationId)}/join-key`, { method: 'POST' })).data
+}
+
+/** Follow-up times (PROSPECT). `available` is false when no calendar is configured on the server. */
+export async function getFollowUpOptions(sessionId: string, joinKey: string, signal?: AbortSignal): Promise<FollowUpOptions> {
+  return (await apiRequest<FollowUpOptions>(path(sessionId, '/follow-up'), { signal, auth: { joinKey } })).data
+}
+
+/** Books one of the offered times as a real calendar event (409 if the slot was taken meanwhile). */
+export async function bookFollowUp(sessionId: string, joinKey: string, start: string): Promise<BookFollowUpResponse> {
+  return (await apiRequest<BookFollowUpResponse>(path(sessionId, '/follow-up'), { method: 'POST', body: { start, joinKey }, timeoutMs: 30_000, auth: 'none' })).data
 }

@@ -10,7 +10,7 @@ import { getPage } from './browserAutomationService.js';
  */
 const WIDTH = 1280;
 const HEIGHT = 720;
-const MIN_FRAME_GAP_MS = 150; // ~6 fps cap
+const MIN_FRAME_GAP_MS = 100; // ~10 fps cap (matches SCREEN_MAX_FPS in livekitAgentClient)
 
 interface Publisher {
   stop: () => Promise<void>;
@@ -89,7 +89,7 @@ export async function startNativeScreenShare(sessionId: string, roomName: string
     flushTimer = setTimeout(publishLatest, wait);
   });
 
-  await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: WIDTH, maxHeight: HEIGHT, everyNthFrame: 1 });
+  await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 85, maxWidth: WIDTH, maxHeight: HEIGHT, everyNthFrame: 1 });
 
   const publisher: Publisher = {
     stats,

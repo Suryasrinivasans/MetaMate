@@ -1,19 +1,17 @@
 import { lazy, Suspense } from 'react'
-import { Navigate, Route, Routes, useParams } from 'react-router'
-import { PageLoading } from '@/components/mm/ui'
-import { AdminLayout, HomeRedirect, RequireStaff, SupportLayout } from '@/components/shell/Shells'
-import AnalyticsOverviewPage from '@/pages/AnalyticsOverviewPage'
-import CalendarPage from '@/pages/CalendarPage'
-import CallDetailPage from '@/pages/CallDetailPage'
-import CallsPage from '@/pages/CallsPage'
-import DashboardPage from '@/pages/DashboardPage'
+import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router'
+import { NotFoundPage } from '@/errors/NotFoundPage'
 import HumanJoinPage from '@/pages/HumanJoinPage'
 import LoginPage from '@/pages/LoginPage'
-import NotFoundPage from '@/pages/NotFoundPage'
-import PeoplePage from '@/pages/PeoplePage'
-import ProductDetailsPage from '@/pages/ProductDetailsPage'
-import SupportDashboardPage from '@/pages/SupportDashboardPage'
-import SupportTeamPage from '@/pages/SupportTeamPage'
+import { AdminLayout, HomeRedirect, RequireStaff, SupportLayout, homeFor } from '@/routes/shells'
+import ProductsRoute from '@/routes/admin/ProductsRoute'
+import ProductDetailRoute from '@/routes/admin/ProductDetailRoute'
+import PeopleRoute from '@/routes/admin/PeopleRoute'
+import CalendarRoute from '@/routes/admin/CalendarRoute'
+import { AnalyticsOverviewRoute, CallDetailRoute, CallsRoute } from '@/routes/admin/AnalyticsRoutes'
+import SupportDashboardRoute from '@/routes/support/SupportDashboardRoute'
+import SupportTeamRoute from '@/routes/support/SupportTeamRoute'
+import { useStaffUser } from '@/services/authStore'
 
 // The meeting page pulls in the LiveKit SDK: load it only when a meeting is opened.
 const DemoRoomPage = lazy(() => import('@/pages/DemoRoomPage'))
@@ -23,11 +21,19 @@ function LegacyProductRedirect() {
   return <Navigate to={`/admin/products/${id ?? ''}`} replace />
 }
 
+function NotFoundRoute() {
+  const navigate = useNavigate()
+  const user = useStaffUser()
+  return <NotFoundPage onHome={() => navigate(user ? homeFor(user.role) : '/login')} />
+}
+
 /**
  * Application routes. Shared file: coordinate edits with the other developer.
  *  - Staff (signed in): /admin/* (Admin only) and /support/* (Support only). The backend re-checks
  *    every request; these guards only choose what to render.
- *  - Prospect / teammate links: /join/:id#invite=… then /demo/:id. No app navigation, no sign-in.
+ *  - Prospect / Support links: /join/:id#invite=… then /demo/:id. No app navigation, no sign-in.
+ * Screens are the UI team's delivered pages (src/admin, src/support, src/meeting, …) driven by the
+ * containers in src/routes.
  */
 export default function App() {
   return (
@@ -35,12 +41,11 @@ export default function App() {
       <Route path="/" element={<HomeRedirect />} />
       <Route path="/login" element={<LoginPage />} />
 
-      {/* Scoped link pages (prospect and invited teammate) */}
       <Route path="/join/:id" element={<HumanJoinPage />} />
       <Route
         path="/demo/:id"
         element={
-          <Suspense fallback={<PageLoading label="Loading meeting…" />}>
+          <Suspense fallback={null}>
             <DemoRoomPage />
           </Suspense>
         }
@@ -55,16 +60,16 @@ export default function App() {
         }
       >
         <Route index element={<Navigate to="/admin/products" replace />} />
-        <Route path="products" element={<DashboardPage />} />
+        <Route path="products" element={<ProductsRoute />} />
         <Route path="products/new" element={<Navigate to="/admin/products" replace />} />
-        <Route path="products/:id" element={<ProductDetailsPage />} />
-        <Route path="people" element={<PeoplePage />} />
-        <Route path="calendar" element={<CalendarPage />} />
-        <Route path="analytics" element={<AnalyticsOverviewPage />} />
-        <Route path="analytics/calls" element={<CallsPage />} />
-        <Route path="analytics/calls/:id" element={<CallDetailPage scope="admin" />} />
+        <Route path="products/:id" element={<ProductDetailRoute />} />
+        <Route path="people" element={<PeopleRoute />} />
+        <Route path="calendar" element={<CalendarRoute />} />
+        <Route path="analytics" element={<AnalyticsOverviewRoute />} />
+        <Route path="analytics/calls" element={<CallsRoute />} />
+        <Route path="analytics/calls/:id" element={<CallDetailRoute scope="admin" />} />
         <Route path="demo" element={<Navigate to="/admin/products" replace />} />
-        <Route path="*" element={<NotFoundPage />} />
+        <Route path="*" element={<NotFoundRoute />} />
       </Route>
 
       <Route
@@ -75,18 +80,18 @@ export default function App() {
           </RequireStaff>
         }
       >
-        <Route index element={<SupportDashboardPage />} />
-        <Route path="team" element={<SupportTeamPage />} />
-        <Route path="calls/:id" element={<CallDetailPage scope="support" />} />
-        <Route path="*" element={<NotFoundPage />} />
+        <Route index element={<SupportDashboardRoute />} />
+        <Route path="team" element={<SupportTeamRoute />} />
+        <Route path="calls/:id" element={<CallDetailRoute scope="support" />} />
+        <Route path="*" element={<NotFoundRoute />} />
       </Route>
 
       {/* Old paths */}
       <Route path="/dashboard" element={<Navigate to="/admin/products" replace />} />
-      <Route path="/products/new" element={<Navigate to="/admin/products/new" replace />} />
+      <Route path="/products/new" element={<Navigate to="/admin/products" replace />} />
       <Route path="/products/:id" element={<LegacyProductRedirect />} />
       <Route path="/demo" element={<Navigate to="/admin/products" replace />} />
-      <Route path="*" element={<NotFoundPage />} />
+      <Route path="*" element={<NotFoundRoute />} />
     </Routes>
   )
 }

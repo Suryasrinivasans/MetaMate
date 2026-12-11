@@ -1,0 +1,63 @@
+/* MetaMate design tokens. Every colour, radius, spacing, shadow and type value lives here.
+   Components reference these variables only; no hex values inside components. */
+@font-face{font-family:'Inter';font-weight:400;font-style:normal;font-display:swap;src:url('../fonts/inter-latin-400-normal.woff2') format('woff2')}
+@font-face{font-family:'Inter';font-weight:600;font-style:normal;font-display:swap;src:url('../fonts/inter-latin-600-normal.woff2') format('woff2')}
+@font-face{font-family:'Bricolage Grotesque';font-weight:600;font-style:normal;font-display:swap;src:url('../fonts/bricolage-grotesque-latin-600-normal.woff2') format('woff2')}
+@font-face{font-family:'Bricolage Grotesque';font-weight:700;font-style:normal;font-display:swap;src:url('../fonts/bricolage-grotesque-latin-700-normal.woff2') format('woff2')}
+@font-face{font-family:'JetBrains Mono';font-weight:400;font-style:normal;font-display:swap;src:url('../fonts/jetbrains-mono-latin-400-normal.woff2') format('woff2')}
+
+:root{
+  /* Accent: MetaMate orange-red */
+  --mm-accent:#ea2804;--mm-accent-600:#c01f00;--mm-accent-700:#a81c00;--mm-accent-900:#7a1800;
+  --mm-accent-400:#ff6a3d;--mm-accent-300:#ff8a4c;--mm-accent-200:#ffb27a;--mm-accent-100:#ffd2b5;--mm-accent-50:#fff3ea;
+  --mm-accent-tint:rgba(234,40,4,.09);--mm-accent-ring:rgba(234,40,4,.14);
+
+  /* Neutrals (warm) */
+  --mm-ink:#202020;--mm-ink-soft:#3a3a3a;--mm-text-muted:#5f5f5f;--mm-text-faint:#b4ada3;
+  --mm-canvas:#f9f7f3;--mm-surface:#ffffff;--mm-surface-2:#f3f0e8;--mm-line:#ece7dd;--mm-sand:#e5e1d8;
+  --mm-border:rgba(32,32,32,.12);--mm-border-strong:rgba(32,32,32,.28);
+  --mm-on-dark:#ffffff;--mm-on-dark-muted:rgba(255,255,255,.66);--mm-stage:#202020;--mm-glass:rgba(22,20,19,.82);
+
+  /* Status (meaning, never decoration) */
+  --mm-ok:#1f8a55;--mm-ok-tint:rgba(31,138,85,.1);--mm-ok-live:#34c27a;--mm-ok-soft:#7fe0aa;
+  --mm-warn:#b25000;--mm-warn-tint:rgba(178,80,0,.1);--mm-warn-dot:#f0a020;
+  --mm-bad:#b42318;--mm-bad-tint:rgba(180,35,24,.08);
+
+  /* Product tile tones (used by LineArt) */
+  --mm-tone-ink-bg:#202020;--mm-tone-ink-fg:#f3f0e8;
+  --mm-tone-bone-bg:#efebe3;--mm-tone-bone-fg:#ea2804;
+  --mm-tone-orange-bg:#ea2804;--mm-tone-orange-fg:#ffd2b5;
+  --mm-tone-gray-bg:#b9b4ab;--mm-tone-gray-fg:#f3f0e8;
+
+  /* People avatars: warm gradients only (orange is reserved for the AI) */
+  --mm-av-1:linear-gradient(135deg,#4a4a4a,#202020);--mm-av-2:linear-gradient(135deg,#c9bfb2,#8f8274);
+  --mm-av-3:linear-gradient(135deg,#f0b46a,#b25000);--mm-av-4:linear-gradient(135deg,#6fc79a,#1f8a55);
+  --mm-av-5:linear-gradient(135deg,#d8a48a,#9a5a3e);--mm-av-6:linear-gradient(135deg,#b8a99a,#6b6358);
+
+  /* Type */
+  --mm-font:'Inter',system-ui,sans-serif;--mm-font-display:'Bricolage Grotesque','Inter',system-ui,sans-serif;--mm-font-mono:'JetBrains Mono',ui-monospace,monospace;
+  --mm-text-xs:12px;--mm-text-sm:13px;--mm-text-base:15px;--mm-text-md:16px;--mm-text-lg:18px;--mm-text-xl:24px;--mm-text-2xl:32px;--mm-text-3xl:44px;
+
+  /* Spacing (4px base) */
+  --mm-space-1:4px;--mm-space-2:8px;--mm-space-3:12px;--mm-space-4:16px;--mm-space-5:20px;--mm-space-6:24px;--mm-space-8:32px;--mm-space-10:40px;
+
+  /* Radius */
+  --mm-radius-sm:8px;--mm-radius-md:12px;--mm-radius-lg:16px;--mm-radius-xl:22px;--mm-radius-pill:999px;
+
+  /* Shadows */
+  --mm-shadow-sm:0 1px 2px rgba(32,32,32,.04);--mm-shadow-md:0 8px 20px rgba(32,32,32,.06);--mm-shadow-lg:0 18px 44px rgba(32,32,32,.14);
+  --mm-shadow-accent:0 10px 26px rgba(234,40,4,.28);--mm-focus:0 0 0 3px var(--mm-canvas),0 0 0 5px var(--mm-accent);
+
+  /* Motion */
+  --mm-ease:cubic-bezier(.2,.8,.2,1);--mm-dur-fast:.15s;--mm-dur:.25s;--mm-dur-slow:.6s;
+}
+
+/* Accessible variants (WCAG 4.5:1 for normal-size text).
+   Brand colours above are for fills, icons, borders and large display numbers;
+   use these whenever the colour carries text or sits under white text. */
+:root{
+  --mm-accent-strong:#d42200;   /* button background with white text: 5.2:1 */
+  --mm-accent-text:#c01f00;     /* accent text on white or tints: 5.6 to 6.1:1 */
+  --mm-ok-strong:#187245;       /* green text / green fill under white text: 6.0:1 */
+  --mm-warn-text:#a34400;
+}

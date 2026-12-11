@@ -29,6 +29,7 @@ export interface MeetingEventsState {
   sessionStatus: SessionStatus | null
   /** Set after escalation:resolved until MetaMate next speaks or goes idle. */
   resuming: boolean
+  handedBackBy: TeamMemberSummary | null
   audioFailed: string | null
   mergeTranscript: (messages: ConversationMessage[]) => void
 }
@@ -52,6 +53,8 @@ export function useMeetingEvents(sessionId: string, joinKey: string, initialStat
   const [resuming, setResuming] = useState(false)
   const [audioFailed, setAudioFailed] = useState<string | null>(null)
   const assigneeRef = useRef<TeamMemberSummary | null>(null)
+  /** The teammate of the hand-off that was just resolved (for the "handed back" state). */
+  const [handedBackBy, setHandedBackBy] = useState<TeamMemberSummary | null>(null)
 
   const mergeMessages = useCallback((incoming: ConversationMessage[]) => {
     setMessages((current) => {
@@ -64,6 +67,7 @@ export function useMeetingEvents(sessionId: string, joinKey: string, initialStat
   const applyEscalation = useCallback((next: Escalation, assignee?: TeamMemberSummary | null) => {
     if (assignee !== undefined) assigneeRef.current = assignee
     if (next.status === 'RESOLVED') {
+      setHandedBackBy(assigneeRef.current)
       setEscalation(null)
       setResuming(true)
       return
@@ -105,6 +109,9 @@ export function useMeetingEvents(sessionId: string, joinKey: string, initialStat
         case 'escalation:assigned':
           applyEscalation(p.escalation as Escalation, (p.assignee as TeamMemberSummary | undefined) ?? null)
           break
+        case 'escalation:unavailable':
+          applyEscalation(p.escalation as Escalation)
+          break
         case 'escalation:resolved':
           applyEscalation(p.escalation as Escalation)
           setHuman(null)
@@ -145,8 +152,10 @@ export function useMeetingEvents(sessionId: string, joinKey: string, initialStat
       .catch(() => undefined)
     listEscalations(sessionId, joinKey, controller.signal)
       .then((all) => {
-        const live = [...all].reverse().find((e) => ACTIVE.includes(e.status))
-        if (live) applyEscalation(live)
+        // Newest first: only the latest hand-off matters (an old UNAVAILABLE one is history).
+        const newest = all[0]
+        const live = newest && (ACTIVE.includes(newest.escalation.status) || newest.escalation.status === 'UNAVAILABLE') ? newest : undefined
+        if (live) applyEscalation(live.escalation, live.assignee)
       })
       .catch(() => undefined)
     return () => controller.abort()
@@ -159,8 +168,8 @@ export function useMeetingEvents(sessionId: string, joinKey: string, initialStat
     const timer = window.setInterval(() => {
       listEscalations(sessionId, joinKey)
         .then((all) => {
-          const current = all.find((e) => e.id === escalation?.escalation.id)
-          if (current && current.status !== escalation?.escalation.status) applyEscalation(current)
+          const current = all.find((e) => e.escalation.id === escalation?.escalation.id)
+          if (current && current.escalation.status !== escalation?.escalation.status) applyEscalation(current.escalation, current.assignee)
         })
         .catch(() => undefined)
     }, ESCALATION_POLL_MS)
@@ -175,6 +184,7 @@ export function useMeetingEvents(sessionId: string, joinKey: string, initialStat
     browser,
     sessionStatus,
     resuming,
+    handedBackBy,
     audioFailed,
     mergeTranscript: mergeMessages,
   }

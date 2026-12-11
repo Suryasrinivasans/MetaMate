@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
-import { PageLoading } from '@/components/mm/ui'
-import { StandaloneShell } from '@/components/shell/Shells'
+import { LinkIcon } from 'lucide-react'
+import { Logo } from '@/common/components/Logo'
+import { EmptyState } from '@/common/components/EmptyState'
+import '@/meeting/meeting.css'
 import { saveJoinKey } from '@/lib/joinKeyStore'
 
 /**
@@ -28,13 +30,16 @@ export default function HumanJoinPage() {
     navigate(`/demo/${id}`, { replace: true })
   }, [id, navigate])
 
-  if (!missing) return <PageLoading label="Opening your demo…" />
   return (
-    <StandaloneShell>
-      <div className="mm-message">
-        <h1 className="h2">This link is incomplete</h1>
-        <p className="mut">It’s missing its invitation code. Open the full link from your invitation, or ask for a new one.</p>
-      </div>
-    </StandaloneShell>
+    <div className="mm-lobby-page">
+      <header className="mm-lobby-top"><Logo /></header>
+      <main className="mm-lobby" id="mm-main">
+        {missing ? (
+          <EmptyState icon={<LinkIcon size={24} />} title="This link is incomplete" body="It’s missing its invitation code. Open the full link from your invitation, or ask for a new one." />
+        ) : (
+          <p className="mm-caption" role="status">Opening your demo…</p>
+        )}
+      </main>
+    </div>
   )
 }
