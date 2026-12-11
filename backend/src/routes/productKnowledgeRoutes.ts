@@ -4,6 +4,7 @@ import { KNOWLEDGE_KINDS, type ApiSuccessResponse, type ProductKnowledge } from 
 import { AppError } from '../middleware/errorHandler.js';
 import { addManualKnowledge, getProductById, listKnowledge } from '../storage/productKnowledgeStore.js';
 import type { ProductKnowledgeRow } from '../storage/schema.js';
+import { isPartialCoverage } from '../services/productLearningService.js';
 
 export const productKnowledgeRoutes = Router({ mergeParams: true });
 
@@ -45,12 +46,15 @@ productKnowledgeRoutes.get('/status', async (req, res) => {
   const id = productId(param(req, 'productId'));
   const product = await getProductById(id);
   if (!product) throw new AppError(404, 'NOT_FOUND', 'Product not found');
+  const rows = await listKnowledge(id);
   res.json({
     success: true,
     data: {
       learningStatus: product.learningStatus,
       lastLearnedAt: product.lastLearnedAt?.toISOString() ?? null,
-      knowledgeCount: (await listKnowledge(id)).length,
+      knowledgeCount: rows.length,
+      /** True when the last learning run skipped pages the AI could not analyse. */
+      partial: isPartialCoverage(rows),
     },
   } satisfies ApiSuccessResponse<unknown>);
 });

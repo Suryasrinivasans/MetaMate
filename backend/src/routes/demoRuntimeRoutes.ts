@@ -4,7 +4,7 @@ import type { ApiSuccessResponse } from '@metamate/shared';
 import { AppError } from '../middleware/errorHandler.js';
 import { transcribeAudio } from '../services/conversationService.js';
 import { endDemo, handleHumanUtterance, handleProspectText, startDemo } from '../services/demoOrchestratorService.js';
-import { learnProduct } from '../services/productLearningService.js';
+import { learnProduct, startLearning } from '../services/productLearningService.js';
 import { getKokoroStatus } from '../integrations/kokoroClient.js';
 import { getTtsUsage } from '../integrations/ttsClient.js';
 import { getScreenShare } from '../services/screenShareService.js';
@@ -29,9 +29,21 @@ demoRuntimeRoutes.get('/tts/status', (_req, res) => {
   res.json(ok({ kokoro: getKokoroStatus(), usage: getTtsUsage() }));
 });
 
+/**
+ * Starts learning in the background: 202 { started: true }, then poll GET /api/products/:id/knowledge/status.
+ * Already-learned products answer 200 { reused: true, items } without browsing. 409 if a run is in progress.
+ * ?wait=true learns synchronously and returns the result (dev CLI and tests).
+ */
 demoRuntimeRoutes.post('/products/:productId/learn', async (req, res) => {
-  const force = z.object({ force: z.boolean().optional() }).safeParse(req.body ?? {});
-  res.json(ok(await learnProduct(id(req.params.productId, 'product id'), { force: force.success ? force.data.force : false })));
+  const productId = id(req.params.productId, 'product id');
+  const body = z.object({ force: z.boolean().optional() }).safeParse(req.body ?? {});
+  const options = { force: body.success ? body.data.force : false };
+  if (req.query['wait'] === 'true') {
+    res.json(ok(await learnProduct(productId, options)));
+    return;
+  }
+  const result = await startLearning(productId, options);
+  res.status('started' in result ? 202 : 200).json(ok(result));
 });
 
 for (const prefix of PREFIXES) {

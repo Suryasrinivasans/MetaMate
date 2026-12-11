@@ -10,7 +10,7 @@ import {
   type AgentConnection,
 } from '../integrations/livekitAgentClient.js';
 import { logger } from '../utils/logger.js';
-import { clearSpeaker, setSpeaker } from './agentState.js';
+import { clearSpeaker, isSessionQuiet, setSpeaker } from './agentState.js';
 import { emitAgentStatus, publish } from './sessionHooks.js';
 
 /**
@@ -231,7 +231,8 @@ async function listen(
     const ms = (frame.samplesPerChannel / frame.sampleRate) * 1000;
     const loud = rms(frame.data) > SPEECH_RMS;
     if (loud) {
-      if (speechMs === 0 && voice.speaking && role !== 'HUMAN') interrupt(sessionId); // barge-in
+      // Barge-in: the prospect always; a teammate only during a handoff, so the AI never talks over the expert.
+      if (speechMs === 0 && voice.speaking && (role !== 'HUMAN' || isSessionQuiet(sessionId))) interrupt(sessionId);
       speechMs += ms;
       silenceMs = 0;
     } else if (speechMs > 0) {
