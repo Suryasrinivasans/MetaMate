@@ -35,6 +35,26 @@ import { assertJoinKeysAvailable, signJoinGrant, verifyJoinGrant, type JoinGrant
 
 /** How long the prospect's join key stays valid (covers waiting + the demo itself). */
 const PROSPECT_JOIN_KEY_TTL_SECONDS = 4 * 60 * 60;
+/** Scheduled demos: the key lasts until 4h after the start time, but never more than 14 days. */
+const MAX_PROSPECT_JOIN_KEY_TTL_SECONDS = 14 * 24 * 60 * 60;
+
+export interface CreateSessionOptions {
+  type?: 'INSTANT' | 'SCHEDULED';
+  scheduledFor?: Date;
+  supportTeamMemberId?: string | null;
+}
+
+function prospectKeyTtl(options: CreateSessionOptions): number {
+  if (!options.scheduledFor) return PROSPECT_JOIN_KEY_TTL_SECONDS;
+  const untilStart = Math.ceil((options.scheduledFor.getTime() - Date.now()) / 1000);
+  return Math.min(MAX_PROSPECT_JOIN_KEY_TTL_SECONDS, Math.max(PROSPECT_JOIN_KEY_TTL_SECONDS, untilStart + PROSPECT_JOIN_KEY_TTL_SECONDS));
+}
+
+/** Frontend link for a join key; the key is in the #fragment, so it never reaches a server or its logs. */
+export function joinUrlFor(sessionId: string, joinKey: string): string {
+  const origin = environment.allowedOrigins[0] ?? 'http://localhost:5173';
+  return `${origin}/join/${sessionId}#invite=${encodeURIComponent(joinKey)}`;
+}
 /** Default lifetime of a human expert's invitation key (Dev B escalation flow). */
 const HUMAN_JOIN_KEY_TTL_SECONDS = 30 * 60;
 
@@ -58,6 +78,7 @@ export function toDemoSessionDto(row: DemoSessionRow): DemoSession {
     roomName: row.roomName,
     status: row.status,
     assignedTeamMemberId: row.assignedTeamMemberId,
+    supportTeamMemberId: row.supportTeamMemberId,
     failureReason: row.failureReason,
     scheduledFor: row.scheduledFor?.toISOString() ?? null,
     startedAt: row.startedAt?.toISOString() ?? null,
@@ -212,8 +233,11 @@ async function ensureRoom(session: DemoSessionRow): Promise<void> {
 
 // ---------- Public API flows ----------
 
-/** POST /api/demo-sessions: prospect + INSTANT session + LiveKit room, and the prospect's join key. */
-export async function createDemoSession(request: CreateDemoSessionRequest): Promise<CreateDemoSessionResponse> {
+/**
+ * POST /api/demo-sessions (Admin): prospect + INSTANT session + LiveKit room, and the prospect's join key.
+ * Also used by scheduling (type SCHEDULED, scheduledFor, standby Support person).
+ */
+export async function createDemoSession(request: CreateDemoSessionRequest, options: CreateSessionOptions = {}): Promise<CreateDemoSessionResponse> {
   // Fail before writing anything if the meeting can't be set up.
   requireLiveKit();
   assertJoinKeysAvailable();
@@ -230,7 +254,15 @@ export async function createDemoSession(request: CreateDemoSessionRequest): Prom
       company: request.prospect.company ?? null,
       jobTitle: request.prospect.jobTitle ?? null,
     },
-    { id: sessionId, productId: product.id, type: 'INSTANT', roomName, status: 'CREATED' },
+    {
+      id: sessionId,
+      productId: product.id,
+      type: options.type ?? 'INSTANT',
+      roomName,
+      status: 'CREATED',
+      scheduledFor: options.scheduledFor ?? null,
+      supportTeamMemberId: options.supportTeamMemberId ?? null,
+    },
   );
 
   await transitionDemoSessionStatus(session.id, 'INITIALIZING');
@@ -256,10 +288,10 @@ export async function createDemoSession(request: CreateDemoSessionRequest): Prom
 
   const joinKey = signJoinGrant(
     { sessionId, role: 'PROSPECT', subject: prospect.id, name: prospect.name },
-    PROSPECT_JOIN_KEY_TTL_SECONDS,
+    prospectKeyTtl(options),
   );
-  logger.info('Demo session created', { sessionId, productId: product.id });
-  return { session: ready, prospect: toProspectDto(prospect), joinKey };
+  logger.info('Demo session created', { sessionId, productId: product.id, type: options.type ?? 'INSTANT' });
+  return { session: ready, prospect: toProspectDto(prospect), joinKey, prospectJoinUrl: joinUrlFor(sessionId, joinKey) };
 }
 
 export async function getDemoSession(id: string): Promise<DemoSession> {
@@ -414,9 +446,8 @@ export async function createHumanInvitation(
   const member = await findTeamMemberById(teamMemberId);
   if (!member) throw new AppError(404, 'NOT_FOUND', 'Team member not found');
   const joinKey = issueHumanJoinKey(sessionId, member.id, member.name, ttlSeconds);
-  const origin = environment.allowedOrigins[0] ?? 'http://localhost:5173';
   return {
-    inviteUrl: `${origin}/join/${sessionId}#invite=${encodeURIComponent(joinKey)}`,
+    inviteUrl: joinUrlFor(sessionId, joinKey),
     expiresAt: new Date(Date.now() + ttlSeconds * 1000).toISOString(),
     teamMemberName: member.name,
   };

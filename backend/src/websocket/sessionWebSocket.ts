@@ -14,6 +14,7 @@ import { environment } from '../config/environment.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { authorizeSessionParticipant } from '../services/demoSessionService.js';
 import { onSessionEvent } from '../services/sessionEventBus.js';
+import { toParticipantEvent } from '../services/meetingEvents.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -88,8 +89,12 @@ function isSessionEnding(event: SessionWebSocketEvent): boolean {
 function broadcast(event: SessionWebSocketEvent): void {
   const set = subscribersBySession.get(event.sessionId);
   if (!set || set.size === 0) return;
-  const data = JSON.stringify(event);
-  for (const subscriber of set) send(subscriber, data);
+  // Same allowlist as the LiveKit room: never browser:ready (live-view URL), notifications or analytics.
+  const safe = toParticipantEvent(event);
+  if (safe) {
+    const data = JSON.stringify(safe);
+    for (const subscriber of set) send(subscriber, data);
+  }
 
   if (isSessionEnding(event)) {
     // No more events will come: close after the final one is flushed so clients stop reconnecting.

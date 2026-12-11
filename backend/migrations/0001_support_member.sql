@@ -1,0 +1,2 @@
+ALTER TABLE "demo_sessions" ADD COLUMN "support_team_member_id" uuid;--> statement-breakpoint
+ALTER TABLE "demo_sessions" ADD CONSTRAINT "demo_sessions_support_team_member_id_team_members_id_fk" FOREIGN KEY ("support_team_member_id") REFERENCES "public"."team_members"("id") ON DELETE set null ON UPDATE no action;

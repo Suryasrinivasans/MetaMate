@@ -14,3 +14,6 @@ export * from './types/teamMember.js';
 export * from './types/escalation.js';
 export * from './types/browser.js';
 export type * from './types/analytics.js';
+export * from './types/auth.js';
+export type * from './types/meeting.js';
+export type * from './types/directory.js';

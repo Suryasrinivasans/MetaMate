@@ -8,6 +8,7 @@ import type { ProductKnowledgeRow } from '../storage/schema.js';
 import { isPartialCoverage, type LearningCoverage } from '../services/productLearningService.js';
 
 export const productKnowledgeRoutes = Router({ mergeParams: true });
+productKnowledgeRoutes.use(requireOperator); // Admin sign-in or OPERATOR_API_KEY
 
 const createSchema = z.strictObject({
   kind: z.enum(KNOWLEDGE_KINDS).default('NOTE'),

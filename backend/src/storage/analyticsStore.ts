@@ -16,3 +16,7 @@ export async function upsertAnalytics(row: NewDemoAnalyticsRow): Promise<DemoAna
   if (!saved) throw new Error('Failed to save analytics');
   return saved;
 }
+
+export async function listAllAnalytics(): Promise<DemoAnalyticsRow[]> {
+  return db.select().from(demoAnalytics);
+}

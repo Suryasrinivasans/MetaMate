@@ -1,4 +1,4 @@
-import type { AnalyticsActivity, AnalyticsOverview, DemoSession, DemoSessionSummary, EscalationCategory } from '@metamate/shared';
+import type { AnalyticsActivity, OperatorAnalyticsOverview, DemoSession, DemoSessionSummary, EscalationCategory } from '@metamate/shared';
 import { listAnalyticsForSessions, listEscalationsForSessions, listSessionOverviewRows, type SessionOverviewRow } from '../storage/analyticsOverviewStore.js';
 import { listRecentSessions } from '../storage/sessionStore.js';
 import { listAllTeamMembers } from '../storage/teamMemberStore.js';
@@ -41,7 +41,7 @@ function summarise(row: SessionOverviewRow, escalations: EscalationRow[], report
   };
 }
 
-export async function getAnalyticsOverview(now = new Date()): Promise<AnalyticsOverview> {
+export async function getAnalyticsOverview(now = new Date()): Promise<OperatorAnalyticsOverview> {
   const rows = await listSessionOverviewRows(OVERVIEW_SESSION_LIMIT);
   const ids = rows.map((r) => r.session.id);
   const [escalations, reports, members] = await Promise.all([listEscalationsForSessions(ids), listAnalyticsForSessions(ids), listAllTeamMembers()]);

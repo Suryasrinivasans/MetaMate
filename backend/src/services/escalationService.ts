@@ -33,6 +33,7 @@ import { notifyExpert } from './expertNotificationService.js';
 import { createHandoffCoordinator, type EscalationOutcome } from './handoffCoordinator.js';
 import { publish, setStatus } from './sessionHooks.js';
 import { pickOwnerNow } from './teamAvailabilityService.js';
+import { findSessionById } from '../storage/sessionStore.js';
 
 export { detectEscalationTrigger } from './escalationTriggers.js';
 export type { EscalationKind, EscalationOutcome } from './handoffCoordinator.js';
@@ -93,7 +94,11 @@ export const handoffs = createHandoffCoordinator({
     return escalation;
   },
   getEscalation,
-  pickOwner: pickOwnerNow,
+  // Prefer the demo's standby Support person when they are available.
+  async pickOwner(role, sessionId) {
+    const session = await findSessionById(sessionId).catch(() => null);
+    return pickOwnerNow(role, session?.supportTeamMemberId ?? null);
+  },
   createInvitation: createHumanInvitation,
   async assign(escalation, member) {
     const updated = (await updateEscalation(escalation.id, { status: 'ASSIGNED', assignedTeamMemberId: member.id })) ?? escalation;

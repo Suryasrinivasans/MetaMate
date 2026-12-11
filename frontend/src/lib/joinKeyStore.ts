@@ -28,3 +28,9 @@ export function forgetJoinKey(sessionId: string): void {
     // ignore
   }
 }
+
+/** Router state handed to /demo/:id by an in-app click (that click counts as the media gesture). */
+export interface DemoRoomEntryState {
+  autoJoin: true
+  productName: string
+}

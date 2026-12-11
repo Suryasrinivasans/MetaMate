@@ -1,23 +1,7 @@
-import type {
-  CreateProductRequest,
-  CreateProductResponse,
-  Product,
-  ProductKnowledge,
-  ProductLearningStatusResponse,
-  StartLearningResponse,
-  UpdateProductRequest,
-} from '@metamate/shared'
+import type { CreateProductRequest, CreateProductResponse, Product, ProductKnowledge, UpdateProductRequest } from '@metamate/shared'
 import { apiRequest, type ApiResult } from './apiClient'
-import { loadOperatorKey } from './teamMemberApi'
 
-/**
- * Product management API (backend: /api/products). Writes and learning are operator operations: they
- * send the operator key entered on /team (required when the server sets OPERATOR_API_KEY).
- */
-function operatorHeaders(): Record<string, string> | undefined {
-  const key = loadOperatorKey()
-  return key ? { Authorization: `Bearer ${key}` } : undefined
-}
+/** Product management API (backend: /api/products). Admin operations; local development only for now. */
 
 export async function listProducts(signal?: AbortSignal): Promise<Product[]> {
   return (await apiRequest<Product[]>('/products', { signal })).data
@@ -29,26 +13,30 @@ export async function getProduct(productId: string, signal?: AbortSignal): Promi
 
 /** 201 = new product; 200 = existing product reused (`data.reusedExisting`). */
 export function createProduct(request: CreateProductRequest): Promise<ApiResult<CreateProductResponse>> {
-  return apiRequest<CreateProductResponse>('/products', { method: 'POST', body: request, headers: operatorHeaders() })
+  return apiRequest<CreateProductResponse>('/products', { method: 'POST', body: request })
 }
 
 export async function updateProduct(productId: string, request: UpdateProductRequest): Promise<Product> {
-  return (await apiRequest<Product>(`/products/${encodeURIComponent(productId)}`, { method: 'PATCH', body: request, headers: operatorHeaders() })).data
+  return (await apiRequest<Product>(`/products/${encodeURIComponent(productId)}`, { method: 'PATCH', body: request })).data
 }
 
-/**
- * Starts learning (backend: POST /api/products/:id/learn). 202 `{ started: true }` = running in the
- * background, poll getLearningStatus; 200 `{ reused: true }` = already learned. 409 LEARNING_IN_PROGRESS.
- */
-export async function startLearning(productId: string, force = false): Promise<StartLearningResponse> {
-  return (await apiRequest<StartLearningResponse>(`/products/${encodeURIComponent(productId)}/learn`, { method: 'POST', body: { force }, headers: operatorHeaders() })).data
+export interface LearningStatus {
+  learningStatus: Product['learningStatus']
+  lastLearnedAt: string | null
+  knowledgeCount: number
+  /** True when the last run skipped pages the AI could not analyse. */
+  partial: boolean
 }
 
-export async function getLearningStatus(productId: string, signal?: AbortSignal): Promise<ProductLearningStatusResponse> {
-  return (await apiRequest<ProductLearningStatusResponse>(`/products/${encodeURIComponent(productId)}/knowledge/status`, { signal })).data
+/** Starts learning in the background (202), or reports reuse of fresh knowledge (200). */
+export async function learnProduct(productId: string, force = false): Promise<{ started: true } | { reused: boolean; items: number }> {
+  return (await apiRequest<{ started: true } | { reused: boolean; items: number }>(`/products/${encodeURIComponent(productId)}/learn`, { method: 'POST', body: { force }, timeoutMs: 30_000 })).data
 }
 
-/** Knowledge MetaMate holds for the product (learned + manual). */
+export async function getLearningStatus(productId: string, signal?: AbortSignal): Promise<LearningStatus> {
+  return (await apiRequest<LearningStatus>(`/products/${encodeURIComponent(productId)}/knowledge/status`, { signal })).data
+}
+
 export async function listKnowledge(productId: string, signal?: AbortSignal): Promise<ProductKnowledge[]> {
   return (await apiRequest<ProductKnowledge[]>(`/products/${encodeURIComponent(productId)}/knowledge`, { signal })).data
 }

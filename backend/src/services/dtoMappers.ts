@@ -11,6 +11,7 @@ export function toDemoSession(row: DemoSessionRow): DemoSession {
     roomName: row.roomName,
     status: row.status,
     assignedTeamMemberId: row.assignedTeamMemberId,
+    supportTeamMemberId: row.supportTeamMemberId,
     failureReason: row.failureReason,
     scheduledFor: row.scheduledFor?.toISOString() ?? null,
     startedAt: row.startedAt?.toISOString() ?? null,

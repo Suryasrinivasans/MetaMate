@@ -79,8 +79,8 @@ const environmentSchema = z.object({
    */
   SESSION_JOIN_SECRET: optionalString.pipe(z.string().min(32, 'must be at least 32 characters').optional()),
   /**
-   * Protects operator-only endpoints (team members, expert invitation links). Optional in development
-   * (those endpoints are then open locally); without it they are disabled in production.
+   * Operator key for CLIs and scripts (also accepted wherever an Admin sign-in is). Optional: without it
+   * only a signed-in Admin can call operator endpoints (middleware/operatorAuth.ts).
    */
   OPERATOR_API_KEY: optionalString.pipe(z.string().min(24, 'must be at least 24 characters').optional()),
 

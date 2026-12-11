@@ -1,4 +1,5 @@
 import type { ApiErrorCode, ApiResponse, HealthStatus } from '@metamate/shared'
+import { clearStaffSession, getStaffToken } from './authStore'
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000/api').replace(/\/+$/, '')
 const DEFAULT_TIMEOUT_MS = 15_000
@@ -32,8 +33,13 @@ export interface ApiRequestOptions {
   /** Cancels the request, e.g. when a page unmounts or a newer request starts. */
   signal?: AbortSignal
   timeoutMs?: number
-  /** Extra headers, e.g. a future Authorization header. */
+  /** Extra headers. */
   headers?: Record<string, string>
+  /**
+   * Credential sent as `Authorization: Bearer`: the signed-in staff token (default), a session
+   * join key (scoped prospect / teammate pages), or nothing.
+   */
+  auth?: 'staff' | 'none' | { joinKey: string }
 }
 
 function isApiEnvelope(value: unknown): value is ApiResponse<unknown> {
@@ -46,7 +52,8 @@ function isApiEnvelope(value: unknown): value is ApiResponse<unknown> {
  * Never retries: creating products or updating credentials must not be sent twice.
  */
 export async function apiRequest<TData>(path: string, options: ApiRequestOptions = {}): Promise<ApiResult<TData>> {
-  const { method = 'GET', body, signal, timeoutMs = DEFAULT_TIMEOUT_MS, headers } = options
+  const { method = 'GET', body, signal, timeoutMs = DEFAULT_TIMEOUT_MS, headers, auth = 'staff' } = options
+  const bearer = auth === 'none' ? null : auth === 'staff' ? getStaffToken() : auth.joinKey
 
   const timeoutController = new AbortController()
   const timer = setTimeout(() => timeoutController.abort(), timeoutMs)
@@ -56,7 +63,12 @@ export async function apiRequest<TData>(path: string, options: ApiRequestOptions
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
       method,
-      headers: { Accept: 'application/json', ...(body !== undefined && { 'Content-Type': 'application/json' }), ...headers },
+      headers: {
+        Accept: 'application/json',
+        ...(body !== undefined && { 'Content-Type': 'application/json' }),
+        ...(bearer && { Authorization: `Bearer ${bearer}` }),
+        ...headers,
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: combinedSignal,
     })
@@ -81,6 +93,8 @@ export async function apiRequest<TData>(path: string, options: ApiRequestOptions
   }
 
   if (!parsed.success) {
+    // An expired or revoked staff sign-in: drop it so the route guard sends the user to /login.
+    if (auth === 'staff' && bearer && response.status === 401) clearStaffSession()
     throw new ApiClientError(parsed.error.code, parsed.error.message, response.status)
   }
   return { data: parsed.data as TData, status: response.status, message: parsed.message }

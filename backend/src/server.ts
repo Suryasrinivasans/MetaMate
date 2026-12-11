@@ -3,6 +3,8 @@ import { environment } from './config/environment.js';
 import { createApp } from './app.js';
 import { closeDatabase, isDatabaseReachable } from './storage/database.js';
 import { warmupKokoro } from './integrations/kokoroClient.js';
+import { onSessionEvent } from './services/sessionEventBus.js';
+import { forwardMeetingEvent } from './services/meetingEvents.js';
 import { logger } from './utils/logger.js';
 import { startEscalationCleanup } from './services/escalationCleanupService.js';
 import { attachSessionWebSocket } from './websocket/sessionWebSocket.js';
@@ -10,6 +12,10 @@ import { attachSessionWebSocket } from './websocket/sessionWebSocket.js';
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 const app = createApp();
+
+// Real-time meeting events also go to each session's LiveKit room as data messages (allowlisted in
+// meetingEvents.ts). Subscribed through the event bus so the WebSocket server keeps receiving them too.
+onSessionEvent(forwardMeetingEvent);
 
 // A plain HTTP server is created explicitly so the session WebSocket server shares its port.
 const server = createServer(app);

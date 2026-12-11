@@ -11,6 +11,7 @@ import type {
 } from '@metamate/shared';
 import { requireOperator } from '../middleware/operatorAuth.js';
 import { validate } from '../middleware/validateRequest.js';
+import { authorizeSessionAccess, requireStaff } from '../middleware/auth.js';
 import { listDemoSessions } from '../services/analyticsOverviewService.js';
 import { getTranscript } from '../services/escalationService.js';
 import { bearerToken } from '../utils/authHeader.js';
@@ -55,7 +56,8 @@ const sessionIdParamsSchema = z.object({ id: z.uuid({ error: 'Session id must be
 
 const ok = <T>(data: T, message?: string): ApiSuccessResponse<T> => (message ? { success: true, data, message } : { success: true, data });
 
-demoSessionRoutes.post('/', async (req, res) => {
+/** Instant demo / Admin test call. Prospects never create sessions: they arrive through a scoped link. */
+demoSessionRoutes.post('/', requireStaff('ADMIN'), async (req, res) => {
   const input = validate(createSessionSchema, req.body);
   const body: ApiSuccessResponse<CreateDemoSessionResponse> = ok(await createDemoSession(input));
   res.status(201).json(body);
@@ -63,7 +65,7 @@ demoSessionRoutes.post('/', async (req, res) => {
 
 const listQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(100).default(50) });
 
-/** Operator dashboard: newest sessions first. Join keys and calendar ids are never part of DemoSession. */
+/** Operator (Admin sign-in or OPERATOR_API_KEY): newest sessions first. The web app uses GET /api/demo-sessions in directoryRoutes, mounted earlier. Join keys and calendar ids are never part of DemoSession. */
 demoSessionRoutes.get('/', requireOperator, async (req, res) => {
   const { limit } = validate(listQuerySchema, req.query);
   const body: ApiSuccessResponse<DemoSession[]> = ok(await listDemoSessions(limit));
@@ -80,7 +82,10 @@ demoSessionRoutes.get('/:id/messages', async (req, res) => {
 
 demoSessionRoutes.get('/:id', async (req, res) => {
   const { id } = validate(sessionIdParamsSchema, req.params);
-  const body: ApiSuccessResponse<DemoSession> = ok(await getDemoSession(id));
+  const access = await authorizeSessionAccess(req, id, { join: ['PROSPECT', 'HUMAN'], staff: ['ADMIN', 'SUPPORT'] });
+  const session = await getDemoSession(id);
+  // Link holders don't need to know which team member is assigned.
+  const body: ApiSuccessResponse<DemoSession> = ok(access.kind === 'join' ? { ...session, assignedTeamMemberId: null } : session);
   res.json(body);
 });
 

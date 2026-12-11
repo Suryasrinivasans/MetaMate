@@ -6,7 +6,7 @@ import { isOperatorRequest, requireOperator } from '../middleware/operatorAuth.j
 import { assertSameTeamMember, authorizeRuntime, type RuntimeAction, type RuntimeCaller } from '../services/runtimeAuth.js';
 import { findSessionById } from '../storage/sessionStore.js';
 import { findTeamMemberById } from '../storage/teamMemberStore.js';
-import { bearerToken } from '../utils/authHeader.js';
+import { joinKeyFrom } from '../middleware/auth.js';
 import { transcribeAudio } from '../services/conversationService.js';
 import { endDemo, handleHumanUtterance, handleProspectText, startDemo } from '../services/demoOrchestratorService.js';
 import { learnProduct, startLearning } from '../services/productLearningService.js';
@@ -20,7 +20,7 @@ import { getScreenShare } from '../services/screenShareService.js';
  * Dev A's session routes may call the same services directly instead.
  *
  * Every route is authorised (see services/runtimeAuth.ts): the caller's join key or the operator key as
- * `Authorization: Bearer`. Tests and CLIs call the services directly; there is no HTTP bypass.
+ * `Authorization: Bearer` (the web app sends join keys as `joinKey` in the JSON body). Tests and CLIs call the services directly; there is no HTTP bypass.
  */
 export const demoRuntimeRoutes = Router();
 
@@ -33,7 +33,7 @@ const ok = <T>(data: T): ApiSuccessResponse<T> => ({ success: true, data });
 /** Authorises a runtime call for the session in the URL; identity comes only from the credentials. */
 async function authorize(req: Request, action: RuntimeAction): Promise<{ sessionId: string; caller: RuntimeCaller }> {
   const sessionId = id(param(req, 'sessionId'), 'session id');
-  const caller = await authorizeRuntime(sessionId, bearerToken(req), action, {
+  const caller = await authorizeRuntime(sessionId, joinKeyFrom(req), action, {
     isOperator: () => isOperatorRequest(req),
     findSessionProspectId: async (sid) => (await findSessionById(sid))?.prospectId ?? null,
     findTeamMemberName: async (memberId) => (await findTeamMemberById(memberId))?.name ?? null,
@@ -82,7 +82,7 @@ for (const prefix of PREFIXES) {
 
   demoRuntimeRoutes.post(`${prefix}/message`, async (req, res) => {
     const { sessionId } = await authorize(req, 'message');
-    const body = z.object({ text: z.string().min(1).max(1000) }).safeParse(req.body);
+    const body = z.object({ text: z.string().trim().min(1).max(1000), joinKey: z.string().max(2048).optional() }).safeParse(req.body);
     if (!body.success) throw new AppError(400, 'INVALID_BODY', 'text (1-1000 chars) is required');
     res.json(ok(await handleProspectText(sessionId, body.data.text)));
   });
@@ -94,7 +94,7 @@ for (const prefix of PREFIXES) {
    */
   demoRuntimeRoutes.post(`${prefix}/human-message`, async (req, res) => {
     const { sessionId, caller } = await authorize(req, 'human-message');
-    const body = z.object({ text: z.string().min(1).max(1000), teamMemberId: z.uuid().optional(), name: z.string().nullable().optional() }).safeParse(req.body);
+    const body = z.object({ text: z.string().trim().min(1).max(1000), joinKey: z.string().max(2048).optional(), teamMemberId: z.uuid().optional(), name: z.string().nullable().optional() }).safeParse(req.body);
     if (!body.success) throw new AppError(400, 'INVALID_BODY', 'text (1-1000 chars) is required');
     assertSameTeamMember(caller, body.data.teamMemberId);
     if (caller.kind !== 'HUMAN') throw new AppError(403, 'FORBIDDEN', 'This join link does not allow that action.');

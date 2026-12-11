@@ -84,7 +84,8 @@ export interface HandoffDeps {
   /** Inserts the REQUESTED row, marks the session ESCALATING and publishes escalation:requested. */
   openEscalation(request: EscalationRequest): Promise<EscalationRow>;
   getEscalation(id: string): Promise<EscalationRow | undefined>;
-  pickOwner(role: TeamMemberRole): Promise<{ member: TeamMemberRow | null; basis: string }>;
+  /** sessionId lets the picker prefer the demo's standby Support person. */
+  pickOwner(role: TeamMemberRole, sessionId: string): Promise<{ member: TeamMemberRow | null; basis: string }>;
   /** Dev A's createHumanInvitation (signed, expiring join link for exactly this member and session). */
   createInvitation(sessionId: string, teamMemberId: string): Promise<CreatedInvitation>;
   /** ASSIGNED + session assignee + escalation:assigned. */
@@ -263,7 +264,7 @@ export function createHandoffCoordinator(deps: HandoffDeps, options: HandoffOpti
 
     let owner: TeamMemberRow | null = null;
     try {
-      owner = (await deps.pickOwner(request.requiredRole)).member;
+      owner = (await deps.pickOwner(request.requiredRole, request.sessionId)).member;
     } catch (error) {
       logger.warn('Expert selection failed; treating as unavailable', { sessionId, escalationId: escalation.id, code: errorCode(error) });
     }

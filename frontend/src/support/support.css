@@ -1,0 +1,8 @@
+/* Support dashboard and team roster */
+.mm-sd__status{display:flex;align-items:center;gap:var(--mm-space-3)}
+.mm-sd__note{margin:-12px 0 var(--mm-space-5);padding:10px 14px;border-radius:var(--mm-radius-md);background:var(--mm-warn-tint);color:var(--mm-warn-text);font-size:var(--mm-text-sm);font-weight:600}
+.mm-sd__brief{margin-bottom:var(--mm-space-8)}
+.mm-sd__tabs{margin-bottom:var(--mm-space-4);flex-wrap:wrap}
+.mm-sd__day{margin:0;font-size:var(--mm-text-base);font-weight:600;display:flex;align-items:baseline;gap:8px}
+
+@media (max-width:760px){.mm-sd__status{width:100%}.mm-page-head{flex-wrap:wrap}}

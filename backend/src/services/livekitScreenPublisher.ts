@@ -91,7 +91,7 @@ export async function startNativeScreenShare(sessionId: string, roomName: string
     flushTimer = setTimeout(publishLatest, wait);
   });
 
-  await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: WIDTH, maxHeight: HEIGHT, everyNthFrame: 1 });
+  await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 85, maxWidth: WIDTH, maxHeight: HEIGHT, everyNthFrame: 1 });
 
   const publisher: Publisher = {
     stats,

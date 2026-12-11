@@ -1,38 +1,16 @@
-import type { AnalyticsOverview, ConversationMessage, DemoAnalytics, DemoSession } from '@metamate/shared'
+import type { AnalyticsOverview, CallReport, DemoAnalytics } from '@metamate/shared'
 import { apiRequest } from './apiClient'
-import { loadOperatorKey } from './teamMemberApi'
 
-/**
- * Analytics and session history (backend: routes/analyticsRoutes.ts, routes/demoSessionRoutes.ts).
- * Operator calls send the operator key kept in this tab (entered on /team); a participant sends their
- * own join key. Neither is ever put in a URL.
- */
-
-function bearer(key: string | null): Record<string, string> | undefined {
-  return key ? { Authorization: `Bearer ${key}` } : undefined
+/** Staff analytics (Admin overview; call reports for Admin or the Support who took part). */
+export async function getOverview(signal?: AbortSignal): Promise<AnalyticsOverview> {
+  return (await apiRequest<AnalyticsOverview>('/analytics/overview', { signal })).data
 }
 
-/** Operator: newest sessions first. */
-export async function listDemoSessions(limit = 50, signal?: AbortSignal): Promise<DemoSession[]> {
-  return (await apiRequest<DemoSession[]>(`/demo-sessions?limit=${limit}`, { headers: bearer(loadOperatorKey()), signal })).data
+export async function getCallReport(sessionId: string, signal?: AbortSignal): Promise<CallReport> {
+  return (await apiRequest<CallReport>(`/demo-sessions/${encodeURIComponent(sessionId)}/report`, { signal })).data
 }
 
-/** Operator: recorded facts across demos. */
-export async function getAnalyticsOverview(signal?: AbortSignal): Promise<AnalyticsOverview> {
-  return (await apiRequest<AnalyticsOverview>('/analytics/overview', { headers: bearer(loadOperatorKey()), signal })).data
-}
-
-/**
- * One session's report. 404 ANALYTICS_NOT_READY while it is being generated (the first GET after the
- * demo ended starts generation), 404 SESSION_NOT_FOUND for an unknown session.
- */
-export async function getSessionAnalytics(sessionId: string, joinKey: string | null, signal?: AbortSignal): Promise<DemoAnalytics> {
-  const path = `/demo-sessions/${encodeURIComponent(sessionId)}/analytics`
-  return (await apiRequest<DemoAnalytics>(path, { headers: bearer(joinKey ?? loadOperatorKey()), signal })).data
-}
-
-/** Transcript so far, for a participant of the session. */
-export async function listSessionMessages(sessionId: string, joinKey: string, signal?: AbortSignal): Promise<ConversationMessage[]> {
-  const path = `/demo-sessions/${encodeURIComponent(sessionId)}/messages`
-  return (await apiRequest<ConversationMessage[]>(path, { headers: bearer(joinKey), signal })).data
+/** Admin: (re)build the AI summary for an ended demo. Uses the AI provider once. */
+export async function generateReport(sessionId: string): Promise<DemoAnalytics> {
+  return (await apiRequest<DemoAnalytics>(`/demo-sessions/${encodeURIComponent(sessionId)}/analytics/generate`, { method: 'POST', timeoutMs: 60_000 })).data
 }

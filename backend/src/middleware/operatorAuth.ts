@@ -1,38 +1,31 @@
 import type { Request, RequestHandler } from 'express';
 import { environment } from '../config/environment.js';
 import { bearerToken, secretsEqual } from '../utils/authHeader.js';
+import { isStaffTokenShaped, verifyStaffToken } from '../utils/staffToken.js';
 import { AppError } from './errorHandler.js';
 
 /**
- * Guards operator-only endpoints (team management, expert invitation links).
- * There are no user accounts yet, so operators authenticate with OPERATOR_API_KEY:
- *  - set: every request needs `Authorization: Bearer <OPERATOR_API_KEY>`;
- *  - unset: allowed in local development only; in production the endpoints are disabled (503).
- */
-/**
- * For endpoints that accept either a participant's join key or the operator key (both as Bearer):
- * true for the configured operator key, or for a request with no credentials while the key is unset in
- * local development. Any other Bearer value is left to the join-key check.
+ * "Operator" = whoever runs the demo console. Accepted credentials, both as `Authorization: Bearer`:
+ *  - a signed-in Admin's staff token (mms1.*, from POST /api/auth/login), which is what the web app sends;
+ *  - the configured OPERATOR_API_KEY, for CLIs and scripts.
+ * There is no anonymous fallback: without a credential the request is rejected in every environment.
  */
 export function isOperatorRequest(req: Request): boolean {
-  const expected = environment.operatorApiKey;
   const provided = bearerToken(req);
-  if (!expected) return !provided && !environment.isProduction;
-  return Boolean(provided && secretsEqual(provided, expected));
+  if (!provided) return false;
+  if (isStaffTokenShaped(provided)) return verifyStaffToken(provided)?.role === 'ADMIN';
+  const expected = environment.operatorApiKey;
+  return Boolean(expected && secretsEqual(provided, expected));
 }
 
 export const requireOperator: RequestHandler = (req, _res, next) => {
-  const expected = environment.operatorApiKey;
-  if (!expected) {
-    if (environment.isProduction) {
-      throw new AppError(503, 'OPERATOR_AUTH_NOT_CONFIGURED', 'Team management is not configured on this server.');
+  if (!isOperatorRequest(req)) {
+    const provided = bearerToken(req);
+    // A signed-in Support member is known but not allowed: 403, like requireStaff('ADMIN').
+    if (provided && isStaffTokenShaped(provided) && verifyStaffToken(provided)) {
+      throw new AppError(403, 'FORBIDDEN', 'You do not have access to this.');
     }
-    next();
-    return;
-  }
-  const provided = bearerToken(req);
-  if (!provided || !secretsEqual(provided, expected)) {
-    throw new AppError(401, 'OPERATOR_AUTH_REQUIRED', 'An operator key is required for team management.');
+    throw new AppError(401, 'OPERATOR_AUTH_REQUIRED', 'An Admin sign-in or operator key is required.');
   }
   next();
 };

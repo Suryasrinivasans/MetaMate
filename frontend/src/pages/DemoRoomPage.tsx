@@ -1,29 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useLocation, useNavigate, useParams } from 'react-router'
+import { useLocation, useNavigate, useParams } from 'react-router'
 import { LiveKitRoom } from '@livekit/components-react'
-import '@livekit/components-styles'
+import { CircleCheck, Video } from 'lucide-react'
 import { DisconnectReason, MediaDeviceFailure } from 'livekit-client'
-import { isTerminalSessionStatus, type LiveKitConnection, type ParticipantRole } from '@metamate/shared'
-import ErrorMessage from '@/components/ErrorMessage'
-import LoadingSpinner from '@/components/LoadingSpinner'
-import EscalationBanner from '@/components/meeting/EscalationBanner'
-import ExpertHandoffPanel from '@/components/meeting/ExpertHandoffPanel'
-import MeetingView from '@/components/meeting/MeetingView'
-import TalkToHumanButton from '@/components/meeting/TalkToHumanButton'
-import { SessionStatusBadge } from '@/components/meeting/SessionStatusBadge'
-import { ROLE_LABELS } from '@/components/meeting/participantRoles'
-import { Button } from '@/components/ui/button'
-import { useMeetingState } from '@/hooks/useMeetingState'
-import { useSessionEvents } from '@/hooks/useSessionEvents'
-import { forgetJoinKey, loadJoinKey } from '@/lib/joinKeyStore'
+import { isTerminalSessionStatus, type DemoLobby, type HandoffBundle, type LiveKitConnection, type ParticipantRole } from '@metamate/shared'
+import { ProspectLobbyPage, type DeviceState, type LobbyStatus } from '@/meeting/ProspectLobbyPage'
+import { HandoffBrief } from '@/meeting/components/HandoffBrief'
+import { Logo } from '@/common/components/Logo'
+import { Modal } from '@/common/components/Modal'
+import { Button } from '@/common/components/Button'
+import { Toast } from '@/common/components/Toast'
+import { EmptyState } from '@/common/components/EmptyState'
+import { MeetingContainer } from '@/routes/meeting/MeetingContainer'
+import { CloseScreenContainer } from '@/routes/meeting/CloseScreenContainer'
+import { toBrief } from '@/routes/meeting/brief'
+import { roleLabel } from '@/routes/adapters'
+import { forgetJoinKey, loadJoinKey, type DemoRoomEntryState } from '@/lib/joinKeyStore'
 import { ApiClientError, isAbortError } from '@/services/apiClient'
-import { endDemoSession, getDemoSession, joinDemoSession, startDemoSession } from '@/services/demoSessionApi'
-import { listSessionEscalations, requestEscalation, resolveEscalation } from '@/services/escalationApi'
-import { getProduct } from '@/services/productApi'
-import { listSessionMessages } from '@/services/analyticsApi'
-import TranscriptPanel from '@/components/meeting/TranscriptPanel'
-import type { DemoRoomEntryState } from './DemoRequestPage'
-import type { SessionAnalyticsEntryState } from './SessionAnalyticsPage'
+import { endDemoSession, getFollowUpOptions, getHandoff, getLobby, joinDemoSession, startDemoSession } from '@/services/demoSessionApi'
 
 type Phase =
   | { kind: 'lobby' }
@@ -33,8 +27,7 @@ type Phase =
   | { kind: 'disconnected'; message: string }
   | { kind: 'ended' }
 
-/** Used only while the WebSocket is down. */
-const FALLBACK_POLL_MS = 5000
+const STATUS_POLL_MS = 5000
 
 function mediaFailureMessage(failure: MediaDeviceFailure | undefined, kind: MediaDeviceKind | undefined): string {
   const device = kind === 'audioinput' ? 'microphone' : kind === 'videoinput' ? 'camera' : 'camera or microphone'
@@ -50,24 +43,36 @@ function mediaFailureMessage(failure: MediaDeviceFailure | undefined, kind: Medi
   }
 }
 
-/** Live demo meeting (real LiveKit room). Status always comes from the backend; nothing is simulated. */
+function loadErrorText(error: ApiClientError): { title: string; text: string } {
+  if (error.code === 'INVALID_JOIN_KEY' || error.code === 'AUTH_REQUIRED' || error.code === 'FORBIDDEN')
+    return { title: 'This link has expired', text: 'Ask the person who invited you for a new link.' }
+  if (error.code === 'NOT_FOUND') return { title: 'Demo not found', text: 'Check the link, or ask for a new one.' }
+  return { title: 'Couldn’t open the demo', text: error.message }
+}
+
+/**
+ * /demo/:id for link holders. Prospect: lobby -> live -> close. Invited teammate: brief -> live.
+ * Every state comes from the backend or LiveKit; nothing is simulated.
+ */
 export default function DemoRoomPage() {
   const { id = '' } = useParams()
   const location = useLocation()
   const navigate = useNavigate()
   const [entry] = useState(() => (location.state as DemoRoomEntryState | null) ?? null)
   const [joinKey] = useState(() => loadJoinKey(id))
-  const meeting = useMeetingState()
-  const { applySession, applyEscalations, applyEscalation, applyMessages, applyEvent } = meeting
-  const session = meeting.state.session
-  const setSession = applySession
-  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set())
+  const [lobby, setLobby] = useState<DemoLobby | null>(null)
   const [loadError, setLoadError] = useState<ApiClientError | null>(null)
-  const [productName, setProductName] = useState<string | null>(entry?.productName ?? null)
+  const [handoff, setHandoff] = useState<HandoffBundle | null>(null)
+  const [handoffError, setHandoffError] = useState<string | null>(null)
   const [phase, setPhase] = useState<Phase>({ kind: 'lobby' })
   const [actionError, setActionError] = useState<string | null>(null)
   const [mediaWarning, setMediaWarning] = useState<string | null>(null)
-  const [busy, setBusy] = useState<'start' | 'end' | null>(null)
+  const [confirmLeave, setConfirmLeave] = useState(false)
+  const [ending, setEnding] = useState(false)
+  const [camera, setCamera] = useState<DeviceState>('off')
+  const [mic, setMic] = useState<DeviceState>('on')
+  const [followUp, setFollowUp] = useState<{ slots: string[]; loading: boolean }>({ slots: [], loading: true })
+  const [reloadKey, setReloadKey] = useState(0)
   const autoJoinTried = useRef(false)
   const leavingOnPurpose = useRef(false)
 
@@ -76,91 +81,42 @@ export default function DemoRoomPage() {
     if (location.state) navigate(location.pathname, { replace: true, state: null })
   }, [location.pathname, location.state, navigate])
 
-  const refreshSession = useCallback(async (signal?: AbortSignal) => {
-    const latest = await getDemoSession(id, signal)
-    setSession(latest)
-    return latest
-  }, [id, setSession])
-
-  /** Re-fetches authoritative state (session + hand-offs). Monotonic merges keep newer live updates. */
-  const resync = useCallback(async () => {
-    const [latest] = await Promise.all([
-      refreshSession(),
-      joinKey ? listSessionEscalations(id, joinKey).then(applyEscalations) : Promise.resolve(),
-      // Transcript history: lines missed while disconnected are merged in by id.
-      joinKey ? listSessionMessages(id, joinKey).then(applyMessages).catch(() => undefined) : Promise.resolve(),
-    ])
-    return latest
-  }, [id, joinKey, refreshSession, applyEscalations, applyMessages])
-
-  // Live updates: one WebSocket for this page (lobby and call), re-synced on every (re)subscription.
-  const sessionOver = session ? isTerminalSessionStatus(session.status) : false
-  const socketStatus = useSessionEvents({
-    sessionId: id,
-    joinKey,
-    enabled: Boolean(session) && !sessionOver,
-    onEvent: (event) => {
-      if (applyEvent(event)) void resync().catch(() => undefined)
+  const refreshLobby = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!joinKey) throw new ApiClientError('AUTH_REQUIRED', 'Missing join key')
+      const latest = await getLobby(id, joinKey, signal)
+      setLobby(latest)
+      if (isTerminalSessionStatus(latest.status)) setPhase({ kind: 'ended' })
+      return latest
     },
-    onSubscribed: () => {
-      void resync().catch(() => undefined)
-    },
-  })
+    [id, joinKey],
+  )
 
-  // The session's end can arrive by event, by poll or by the socket closing: show the end screen once.
+  // Initial load (+ the teammate's brief).
   useEffect(() => {
-    if (sessionOver) setPhase({ kind: 'ended' })
-  }, [sessionOver])
-  useEffect(() => {
-    if (socketStatus === 'ended') void refreshSession().catch(() => undefined)
-  }, [socketStatus, refreshSession])
-
-  // Initial load + product name.
-  useEffect(() => {
+    if (!joinKey) return
     const controller = new AbortController()
-    refreshSession(controller.signal)
+    refreshLobby(controller.signal)
       .then((latest) => {
-        if (isTerminalSessionStatus(latest.status)) setPhase({ kind: 'ended' })
-        if (!entry?.productName) {
-          getProduct(latest.productId, controller.signal).then((p) => setProductName(p.name)).catch(() => undefined)
-        }
+        if (latest.role !== 'HUMAN' || isTerminalSessionStatus(latest.status)) return
+        getHandoff(id, joinKey, controller.signal)
+          .then(setHandoff)
+          .catch((error: unknown) => {
+            if (!isAbortError(error)) setHandoffError('The handoff brief isn’t available, but you can still join the call.')
+          })
       })
       .catch((error: unknown) => {
         if (!isAbortError(error)) setLoadError(error instanceof ApiClientError ? error : new ApiClientError('INTERNAL_ERROR', 'Could not load this demo.'))
       })
     return () => controller.abort()
-  }, [refreshSession, entry?.productName])
+  }, [id, joinKey, refreshLobby, reloadKey])
 
-  // Fallback only: while live updates are down during a call, poll so the screen never stays stale.
-  const liveUpdatesDown = socketStatus !== 'open' && socketStatus !== 'connecting'
+  // Safety-net status poll while in the room (live events arrive over LiveKit data messages).
   useEffect(() => {
-    if (phase.kind !== 'in-room' || !liveUpdatesDown) return
-    const timer = setInterval(() => void resync().catch(() => undefined), FALLBACK_POLL_MS)
-    return () => clearInterval(timer)
-  }, [phase.kind, liveUpdatesDown, resync])
-
-  // ---------- Hand-off actions (all state comes back from the backend) ----------
-
-  const requestHuman = useCallback(
-    async (question: string) => {
-      if (!joinKey) return
-      try {
-        applyEscalation(await requestEscalation(id, joinKey, question), true)
-      } catch (error) {
-        if (error instanceof ApiClientError && error.code === 'ESCALATION_ACTIVE') void resync().catch(() => undefined)
-        throw error
-      }
-    },
-    [id, joinKey, applyEscalation, resync],
-  )
-
-  const resolveHandoff = useCallback(
-    async (escalationId: string) => {
-      if (!joinKey) return
-      applyEscalation(await resolveEscalation(escalationId, joinKey), true)
-    },
-    [joinKey, applyEscalation],
-  )
+    if (phase.kind !== 'in-room') return
+    const timer = window.setInterval(() => void refreshLobby().catch(() => undefined), STATUS_POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [phase.kind, refreshLobby])
 
   const join = useCallback(async () => {
     if (!joinKey) return
@@ -169,239 +125,230 @@ export default function DemoRoomPage() {
     setPhase({ kind: 'joining' })
     try {
       const result = await joinDemoSession(id, joinKey)
-      setSession(result.session)
       leavingOnPurpose.current = false
       setPhase({ kind: 'in-room', connection: result.livekit, role: result.role })
+      // The prospect arriving starts the demo (READY -> IN_PROGRESS starts MetaMate). Idempotent.
+      if (result.role === 'PROSPECT' && result.session.status === 'READY') {
+        startDemoSession(id, joinKey)
+          .then(() => refreshLobby())
+          .catch((error: unknown) => setActionError(error instanceof Error ? error.message : 'MetaMate could not start the demo.'))
+      }
     } catch (error) {
       const apiError = error instanceof ApiClientError ? error : null
       if (apiError?.code === 'SESSION_ENDED') {
         setPhase({ kind: 'ended' })
-        void refreshSession().catch(() => undefined)
+        void refreshLobby().catch(() => undefined)
         return
       }
-      setActionError(apiError?.message ?? 'Could not join the meeting.')
+      setActionError(apiError?.message ?? 'Could not join the call.')
       setPhase({ kind: 'lobby' })
     }
-  }, [id, joinKey, refreshSession, setSession])
+  }, [id, joinKey, refreshLobby])
 
-  // Arriving straight from "Start demo": that click is the user gesture, so join immediately.
+  // Arriving from an in-app "Start test call": that click is the user gesture, so join immediately.
   useEffect(() => {
-    if (entry?.autoJoin && session && !autoJoinTried.current && phase.kind === 'lobby' && !isTerminalSessionStatus(session.status)) {
+    if (entry?.autoJoin && lobby && !autoJoinTried.current && phase.kind === 'lobby' && !isTerminalSessionStatus(lobby.status)) {
       autoJoinTried.current = true
       void join()
     }
-  }, [entry?.autoJoin, session, phase.kind, join])
-
-  async function handleStart() {
-    if (!joinKey || busy) return
-    setBusy('start')
-    setActionError(null)
-    try {
-      setSession(await startDemoSession(id, joinKey))
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : 'Could not start the demo.')
-    } finally {
-      setBusy(null)
-    }
-  }
+  }, [entry?.autoJoin, lobby, phase.kind, join])
 
   /** Ends the demo for everyone: the backend closes the room, which disconnects all participants. */
   async function handleEnd() {
-    if (!joinKey || busy) return
-    if (!window.confirm('End the demo for everyone? This closes the meeting.')) return
-    setBusy('end')
+    if (!joinKey || ending) return
+    setEnding(true)
     setActionError(null)
     try {
       leavingOnPurpose.current = true
-      setSession(await endDemoSession(id, joinKey))
-      forgetJoinKey(id)
+      await endDemoSession(id, joinKey)
+      setConfirmLeave(false)
       setPhase({ kind: 'ended' })
+      void refreshLobby().catch(() => undefined)
     } catch (error) {
       leavingOnPurpose.current = false
       setActionError(error instanceof Error ? error.message : 'Could not end the demo.')
+      setConfirmLeave(false)
     } finally {
-      setBusy(null)
+      setEnding(false)
     }
   }
 
   /** Leaves the call only; the demo keeps running and this tab can rejoin. */
   function handleLeave() {
     leavingOnPurpose.current = true
+    setConfirmLeave(false)
     setPhase({ kind: 'left' })
   }
+
+  // Real free follow-up times, fetched once while the demo is live (the API offers none after it ends).
+  const followUpFetched = useRef(false)
+  useEffect(() => {
+    if (phase.kind !== 'in-room' || phase.role !== 'PROSPECT' || !joinKey || followUpFetched.current) return
+    followUpFetched.current = true
+    getFollowUpOptions(id, joinKey)
+      .then((o) => setFollowUp({ slots: o.available && !o.booked ? o.slots : [], loading: false }))
+      .catch(() => setFollowUp({ slots: [], loading: false }))
+  }, [phase, id, joinKey])
 
   function handleDisconnected(reason?: DisconnectReason) {
     if (leavingOnPurpose.current) return
     if (reason === DisconnectReason.ROOM_DELETED) {
       setPhase({ kind: 'ended' })
-      void refreshSession().catch(() => undefined)
+      void refreshLobby().catch(() => undefined)
       return
     }
     if (reason === DisconnectReason.DUPLICATE_IDENTITY) {
       setPhase({ kind: 'disconnected', message: 'You joined this demo from another tab or device, so this one was disconnected.' })
       return
     }
-    setPhase({ kind: 'disconnected', message: 'The connection to the meeting was lost.' })
+    setPhase({ kind: 'disconnected', message: 'The connection to the call was lost. Rejoin to carry on where you left off.' })
   }
 
-  // ---------- Render ----------
+  // Forget the key once the demo is over (the close screen keeps it in memory for feedback).
+  useEffect(() => {
+    if (phase.kind === 'ended') forgetJoinKey(id)
+  }, [phase.kind, id])
 
-  const header = (
-    <header className="flex flex-wrap items-center gap-3 border-b px-4 py-3">
-      <Link to="/" className="font-semibold tracking-tight">MetaMate</Link>
-      <span className="text-muted-foreground" aria-hidden="true">/</span>
-      <h1 className="text-sm font-medium">{productName ?? 'Product demo'}</h1>
-      {session && <SessionStatusBadge status={session.status} />}
-      {phase.kind === 'in-room' && <span className="ml-auto text-xs text-muted-foreground">Joined as {ROLE_LABELS[phase.role]}</span>}
-    </header>
-  )
+  // ---------- Render (delivered UI) ----------
 
-  const centered = (children: React.ReactNode) => (
-    <div className="flex min-h-screen flex-col bg-background">
-      {header}
-      <main className="mx-auto flex w-full max-w-lg flex-1 flex-col justify-center gap-4 px-4 py-10">{children}</main>
-    </div>
-  )
+  const errorState = loadError && loadError.code !== 'INVALID_JOIN_KEY' && loadError.code !== 'AUTH_REQUIRED' && loadError.code !== 'FORBIDDEN' ? loadErrorText(loadError).text : null
+  const lobbyStatus: LobbyStatus = !lobby
+    ? 'ready'
+    : lobby.status === 'FAILED'
+      ? 'cancelled'
+      : isTerminalSessionStatus(lobby.status)
+        ? 'ended'
+        : lobby.scheduledFor && Date.parse(lobby.scheduledFor) - Date.now() > 10 * 60 * 1000
+          ? 'early'
+          : 'ready'
+  const toast = phase.kind === 'left' ? 'You left the call. The demo is still running; rejoin any time.' : phase.kind === 'disconnected' ? phase.message : actionError
 
-  if (loadError) {
-    return centered(
-      <ErrorMessage
-        title={loadError.code === 'NOT_FOUND' ? 'Demo not found' : loadError.code === 'VALIDATION_ERROR' ? 'Invalid demo link' : "Couldn't load the demo"}
-        message={loadError.message}
-      />,
+  if (!joinKey || !lobby || (phase.kind === 'lobby' && lobby.role === 'PROSPECT') || phase.kind === 'joining' || phase.kind === 'left' || phase.kind === 'disconnected') {
+    if (lobby?.role === 'HUMAN' && phase.kind !== 'ended') {
+      // Invited Support teammate: the delivered brief, then "Join call" joins the same room.
+      return (
+        <div className="mm-lobby-page">
+          <header className="mm-lobby-top"><Logo /></header>
+          <main className="mm-lobby" id="mm-main" style={{ display: 'block' }}>
+            {handoff ? (
+              <HandoffBrief brief={toBrief(handoff)} state="pending" onAccept={() => void join()} accepting={phase.kind === 'joining'} onSnooze={() => navigate('/support')} onDecline={() => navigate('/support')} />
+            ) : (
+              <EmptyState icon={<Video size={24} />} title={`Join the ${lobby.product.name} demo`} body={handoffError ?? 'Loading the handoff brief…'} action={<Button onClick={() => void join()} loading={phase.kind === 'joining'}>Join call</Button>} />
+            )}
+          </main>
+          <Toast message={toast} tone={phase.kind === 'left' ? 'info' : 'error'} />
+        </div>
+      )
+    }
+    return (
+      <>
+        <ProspectLobbyPage
+          loading={!!joinKey && !lobby && !loadError}
+          error={errorState}
+          onRetry={() => {
+            setLoadError(null)
+            setReloadKey((k) => k + 1)
+          }}
+          demo={
+            !joinKey || !lobby
+              ? null
+              : {
+                  productName: lobby.product.name,
+                  startsAt: lobby.scheduledFor ?? lobby.startedAt ?? new Date().toISOString(),
+                  durationMin: 30,
+                  clientName: lobby.prospect.name,
+                  company: lobby.prospect.company ?? '',
+                  onCallNames: lobby.standby ? [lobby.standby.name] : [],
+                  onCallRoles: lobby.standby ? [roleLabel(lobby.standby.role)] : [],
+                }
+          }
+          status={lobbyStatus}
+          startsInLabel={lobby?.scheduledFor ? new Date(Date.parse(lobby.scheduledFor) - 10 * 60 * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : undefined}
+          camera={camera}
+          mic={mic}
+          onToggleCamera={() => setCamera((c) => (c === 'on' ? 'off' : c === 'off' ? 'on' : c))}
+          onToggleMic={() => setMic((m) => (m === 'on' ? 'off' : m === 'off' ? 'on' : m))}
+          onJoin={() => void join()}
+          joining={phase.kind === 'joining'}
+        />
+        <Toast message={toast} tone={phase.kind === 'left' ? 'info' : 'error'} />
+      </>
     )
   }
-  if (!session) return centered(<LoadingSpinner label="Loading demo…" />)
 
   if (phase.kind === 'ended') {
-    return centered(
-      <div className="space-y-3 text-center">
-        <h2 className="text-xl font-semibold">This demo has ended</h2>
-        <p className="text-sm text-muted-foreground">
-          {session.status === 'FAILED' ? `It stopped because of a problem: ${session.failureReason ?? 'unknown error'}` : 'Thanks for joining.'}
-        </p>
-        <div className="flex flex-wrap justify-center gap-2">
-          {session.status === 'COMPLETED' && (
-            <Button asChild>
-              {/* The join key travels in memory (router state) only, so the report can be authorised. */}
-              <Link to={`/analytics/sessions/${id}`} state={{ joinKey } satisfies SessionAnalyticsEntryState}>
-                View demo insights
-              </Link>
-            </Button>
-          )}
-          <Button asChild variant="outline">
-            <Link to="/demo">Start another demo</Link>
-          </Button>
+    if (lobby.role === 'HUMAN') {
+      return (
+        <div className="mm-lobby-page">
+          <header className="mm-lobby-top"><Logo /></header>
+          <main className="mm-lobby" id="mm-main">
+            <EmptyState icon={<CircleCheck size={24} />} title="The demo has ended" body="Thanks for stepping in. The call report is in your dashboard." action={<Button onClick={() => navigate('/support')}>Go to dashboard</Button>} />
+          </main>
         </div>
-      </div>,
+      )
+    }
+    return (
+      <CloseScreenContainer
+        sessionId={id}
+        joinKey={joinKey}
+        clientName={lobby.prospect.name}
+        productName={lobby.product.name}
+        failed={lobby.status === 'FAILED'}
+        slots={followUp.slots}
+        slotsLoading={followUp.loading && followUpFetched.current}
+      />
     )
   }
 
-  if (!joinKey) {
-    return centered(
-      <ErrorMessage
-        title="Can't join from this tab"
-        message="This demo's join link was opened in a different tab or has been cleared. Start a new demo to get a fresh meeting."
-      >
-        <Button asChild variant="outline" size="sm" className="mt-2">
-          <Link to="/demo">Start a new demo</Link>
-        </Button>
-      </ErrorMessage>,
-    )
-  }
-
-  if (phase.kind !== 'in-room') {
-    const title = phase.kind === 'left' ? 'You left the meeting' : phase.kind === 'disconnected' ? 'Disconnected' : 'Ready to join?'
-    const text =
-      phase.kind === 'left'
-        ? 'The demo is still running. You can rejoin any time from this tab.'
-        : phase.kind === 'disconnected'
-          ? phase.message
-          : 'Your browser will ask to use your camera and microphone.'
-    return centered(
-      <div className="space-y-4 text-center">
-        <h2 className="text-xl font-semibold">{title}</h2>
-        <p className="text-sm text-muted-foreground">{text}</p>
-        {actionError && <ErrorMessage title="Couldn't join" message={actionError} />}
-        <Button onClick={() => void join()} disabled={phase.kind === 'joining'}>
-          {phase.kind === 'joining' ? 'Joining…' : phase.kind === 'lobby' ? 'Join meeting' : 'Rejoin meeting'}
-        </Button>
-      </div>,
-    )
-  }
-
-  // ---------- In the call ----------
-
-  const isProspect = phase.role === 'PROSPECT'
-  const handoffInProgress = meeting.hasActiveEscalation || session.status === 'ESCALATING'
-  const talkDisabledReason =
-    session.status !== 'IN_PROGRESS' && session.status !== 'ESCALATING'
-      ? 'Available once the demo has started.'
-      : handoffInProgress
-        ? 'A teammate has already been requested.'
-        : null
-  // The expert's identity is human-<teamMemberId> (set by the backend in their LiveKit token).
-  const myTeamMemberId = phase.role === 'HUMAN' ? phase.connection.participantIdentity.replace(/^human-/, '') : null
-  const myHandoff = myTeamMemberId
-    ? (Object.values(meeting.state.escalations)
-        .filter((item) => item.escalation.assignedTeamMemberId === myTeamMemberId)
-        .sort((a, b) => Date.parse(b.escalation.createdAt) - Date.parse(a.escalation.createdAt))[0] ?? null)
-    : null
-  const liveUpdatesNotice =
-    socketStatus === 'reconnecting'
-      ? 'Live updates interrupted: reconnecting…'
-      : socketStatus === 'unauthorized'
-        ? 'Live updates are unavailable because this join link has expired. Status refreshes every few seconds.'
-        : null
+  if (phase.kind !== 'in-room') return null
 
   return (
-    <div className="flex h-screen flex-col bg-background">
-      {header}
+    <>
       <LiveKitRoom
         serverUrl={phase.connection.serverUrl}
         token={phase.connection.participantToken}
         connect
-        audio
-        video
-        data-lk-theme="default"
-        className="flex min-h-0 flex-1 flex-col"
+        audio={mic === 'on'}
+        video={camera === 'on'}
         onDisconnected={handleDisconnected}
-        onError={(error) => setActionError(error.message || 'Meeting connection error.')}
-        onMediaDeviceFailure={(failure, kind) => setMediaWarning(mediaFailureMessage(failure, kind))}
+        onError={(error) => setActionError(error.message || 'Call connection error.')}
+        onMediaDeviceFailure={(failure, kind) => {
+          setMediaWarning(mediaFailureMessage(failure, kind))
+          if (failure === MediaDeviceFailure.PermissionDenied) {
+            if (kind === 'audioinput') setMic('blocked')
+            if (kind === 'videoinput') setCamera('blocked')
+          }
+        }}
       >
-        <MeetingView
-          session={session}
+        <MeetingContainer
+          lobby={lobby}
           role={phase.role}
-          busy={busy}
-          error={actionError}
-          mediaWarning={mediaWarning}
-          onDismissMediaWarning={() => setMediaWarning(null)}
-          onStart={() => void handleStart()}
-          onLeave={handleLeave}
-          onEnd={() => void handleEnd()}
-          liveUpdatesNotice={liveUpdatesNotice}
-          banner={
-            isProspect ? (
-              <EscalationBanner
-                sessionId={id}
-                joinKey={joinKey}
-                current={meeting.current}
-                resumingId={meeting.state.resumingId}
-                dismissed={meeting.current ? dismissed.has(meeting.current.escalation.id) : false}
-                onDismiss={(escalationId) => setDismissed((previous) => new Set(previous).add(escalationId))}
-                onCancel={resolveHandoff}
-              />
-            ) : null
-          }
-          extraControls={isProspect ? <TalkToHumanButton disabledReason={talkDisabledReason} onRequest={requestHuman} /> : null}
-          transcript={<TranscriptPanel messages={meeting.messages} />}
-          sidePanel={
-            phase.role === 'HUMAN' ? (
-              <ExpertHandoffPanel item={myHandoff} joinKey={joinKey} onHandBack={resolveHandoff} />
-            ) : null
-          }
+          joinKey={joinKey}
+          handoff={handoff}
+          notice={actionError ?? mediaWarning}
+          onDismissNotice={() => {
+            setActionError(null)
+            setMediaWarning(null)
+          }}
+          onLeave={() => (phase.role === 'PROSPECT' ? setConfirmLeave(true) : handleLeave())}
+          onReconnect={() => void join()}
         />
       </LiveKitRoom>
-    </div>
+      <Modal
+        open={confirmLeave}
+        onClose={() => setConfirmLeave(false)}
+        title="Leave the demo?"
+        description="Leaving keeps the demo open so you can rejoin. Ending closes it for everyone."
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setConfirmLeave(false)} disabled={ending}>Stay</Button>
+            <Button variant="secondary" onClick={handleLeave} disabled={ending}>Just leave</Button>
+            <Button variant="danger" onClick={() => void handleEnd()} loading={ending}>End for everyone</Button>
+          </>
+        }
+      >
+        {null}
+      </Modal>
+    </>
   )
 }

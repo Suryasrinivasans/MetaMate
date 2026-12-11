@@ -13,6 +13,7 @@ import {
 } from '@metamate/shared';
 import { isCalendarConfigured } from '../integrations/calendarClient.js';
 import { AppError } from '../middleware/errorHandler.js';
+import { joinKeyFrom } from '../middleware/auth.js';
 import { isOperatorRequest } from '../middleware/operatorAuth.js';
 import { getSessionContext } from '../storage/conversationStore.js';
 import { findJoinableEscalationForMember, listEscalationsForSession, setSessionCalendarEvent } from '../storage/escalationStore.js';
@@ -31,14 +32,13 @@ import {
   toSessionEscalation,
 } from '../services/escalationService.js';
 import { findNextSlots, scheduleMeeting } from '../services/teamAvailabilityService.js';
-import { bearerToken } from '../utils/authHeader.js';
 import { logger } from '../utils/logger.js';
 
 /**
  * Escalation API over Dev B's handoff coordinator. Every endpoint is authorised with the caller's demo
- * join key in `Authorization: Bearer <joinKey>` (the prospect's key, or the expert's invitation key):
+ * join key, as `Authorization: Bearer <joinKey>` or `joinKey` in the JSON body (what the web app sends) (the prospect's key, or the expert's invitation key):
  * signature, expiry, session and subject are verified exactly as for joining the call. The session's
- * escalation list also accepts the operator key. Join keys never appear in URLs, bodies or logs.
+ * escalation list also accepts the operator key. Join keys never appear in URLs or logs.
  */
 export const escalationRoutes = Router();
 
@@ -52,7 +52,7 @@ const ok = <T>(data: T): ApiSuccessResponse<T> => ({ success: true, data });
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 function participant(req: Request, sessionId: string, roles: readonly ParticipantRole[]): Promise<AuthorizedParticipant> {
-  return authorizeSessionParticipant(sessionId, bearerToken(req), roles);
+  return authorizeSessionParticipant(sessionId, joinKeyFrom(req), roles);
 }
 
 function requireLiveSession(auth: AuthorizedParticipant): void {
