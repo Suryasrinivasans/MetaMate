@@ -31,7 +31,7 @@ export default function ProductSetupPage() {
         </Link>
         <h1 className="mt-2 text-2xl font-semibold tracking-tight">Register a product</h1>
         <p className="text-sm text-muted-foreground">
-          Fields marked <span className="text-destructive">*</span> are required. Registering doesn't open or learn the product yet.
+          Fields marked <span className="text-destructive">*</span> are required. After registering you can start product learning from the product page.
         </p>
       </div>
       <Card>

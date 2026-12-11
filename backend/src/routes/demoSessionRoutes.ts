@@ -2,14 +2,20 @@ import { Router } from 'express';
 import { z } from 'zod';
 import type {
   ApiSuccessResponse,
+  ConversationMessage,
   CreateDemoSessionRequest,
   CreateDemoSessionResponse,
   DemoSession,
   JoinDemoSessionRequest,
   JoinDemoSessionResponse,
 } from '@metamate/shared';
+import { requireOperator } from '../middleware/operatorAuth.js';
 import { validate } from '../middleware/validateRequest.js';
+import { listDemoSessions } from '../services/analyticsOverviewService.js';
+import { getTranscript } from '../services/escalationService.js';
+import { bearerToken } from '../utils/authHeader.js';
 import {
+  authorizeSessionParticipant,
   createDemoSession,
   endDemoSession,
   getDemoSession,
@@ -53,6 +59,23 @@ demoSessionRoutes.post('/', async (req, res) => {
   const input = validate(createSessionSchema, req.body);
   const body: ApiSuccessResponse<CreateDemoSessionResponse> = ok(await createDemoSession(input));
   res.status(201).json(body);
+});
+
+const listQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(100).default(50) });
+
+/** Operator dashboard: newest sessions first. Join keys and calendar ids are never part of DemoSession. */
+demoSessionRoutes.get('/', requireOperator, async (req, res) => {
+  const { limit } = validate(listQuerySchema, req.query);
+  const body: ApiSuccessResponse<DemoSession[]> = ok(await listDemoSessions(limit));
+  res.set('Cache-Control', 'no-store').json(body);
+});
+
+/** Transcript so far (prospect or invited expert, `Authorization: Bearer <joinKey>`); live lines arrive over the WebSocket. */
+demoSessionRoutes.get('/:id/messages', async (req, res) => {
+  const { id } = validate(sessionIdParamsSchema, req.params);
+  await authorizeSessionParticipant(id, bearerToken(req), ['PROSPECT', 'HUMAN']);
+  const body: ApiSuccessResponse<ConversationMessage[]> = ok(await getTranscript(id));
+  res.set('Cache-Control', 'no-store').json(body);
 });
 
 demoSessionRoutes.get('/:id', async (req, res) => {

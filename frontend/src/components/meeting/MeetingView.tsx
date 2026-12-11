@@ -8,6 +8,7 @@ import {
   useTracks,
 } from '@livekit/components-react'
 import { ConnectionState, Track } from 'livekit-client'
+import type { ReactNode } from 'react'
 import { LogOut, PhoneOff, Play } from 'lucide-react'
 import type { DemoSession, ParticipantRole } from '@metamate/shared'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -25,6 +26,16 @@ interface MeetingViewProps {
   onStart: () => void
   onLeave: () => void
   onEnd: () => void
+  /** Hand-off status (prospect), shown above the stage. Rendered inside LiveKitRoom, so it may use LiveKit hooks. */
+  banner?: ReactNode
+  /** Extra side panel content, e.g. the expert's hand-off controls. */
+  sidePanel?: ReactNode
+  /** Live transcript, shown under the participants. */
+  transcript?: ReactNode
+  /** Extra footer controls, e.g. "Talk to a human". */
+  extraControls?: ReactNode
+  /** Discreet notice when live updates (WebSocket) are interrupted; null when all is well. */
+  liveUpdatesNotice?: string | null
 }
 
 /** Everything inside the connected LiveKit room. Must be rendered inside <LiveKitRoom>. */
@@ -46,6 +57,12 @@ export default function MeetingView(props: MeetingViewProps) {
           Connection lost: reconnecting…
         </div>
       )}
+      {props.liveUpdatesNotice && connection !== ConnectionState.Reconnecting && (
+        <div role="status" className="px-4 py-1 text-center text-xs text-muted-foreground">
+          {props.liveUpdatesNotice}
+        </div>
+      )}
+      {props.banner}
       {connection === ConnectionState.Connecting && (
         <div role="status" className="px-4 py-1.5 text-center text-sm opacity-80">
           Connecting to the meeting…
@@ -76,7 +93,8 @@ export default function MeetingView(props: MeetingViewProps) {
           <ProductScreen />
         </section>
 
-        <aside className="flex w-full flex-col gap-3 lg:w-80">
+        <aside className="flex w-full flex-col gap-3 overflow-y-auto lg:w-80">
+          {props.sidePanel}
           <section aria-label="Participant videos" className="grid grid-cols-2 gap-2 lg:grid-cols-1">
             {cameraTracks.map((trackRef) => (
               <ParticipantTile key={`${trackRef.participant.identity}-${trackRef.source}`} trackRef={trackRef} className="aspect-video" />
@@ -101,6 +119,7 @@ export default function MeetingView(props: MeetingViewProps) {
               })}
             </ul>
           </section>
+          {props.transcript}
         </aside>
       </div>
 
@@ -116,6 +135,7 @@ export default function MeetingView(props: MeetingViewProps) {
             <Play className="size-4" aria-hidden="true" /> {props.busy === 'start' ? 'Starting…' : 'Start demo'}
           </button>
         )}
+        {props.extraControls}
         <button type="button" className="lk-button" onClick={props.onLeave} disabled={props.busy !== null}>
           <LogOut className="size-4" aria-hidden="true" /> Leave
         </button>

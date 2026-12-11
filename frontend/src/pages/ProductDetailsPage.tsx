@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { CheckCircle2, Info } from 'lucide-react'
-import type { Product, UpdateProductRequest } from '@metamate/shared'
+import type { Product, ProductLearningStatus, UpdateProductRequest } from '@metamate/shared'
 import ErrorMessage from '@/components/ErrorMessage'
 import { Button } from '@/components/ui/button'
 import LoadingSpinner from '@/components/LoadingSpinner'
 import ProductForm from '@/components/products/ProductForm'
+import ProductLearningPanel from '@/components/products/ProductLearningPanel'
 import { CredentialStatusBadge, LearningStatusBadge } from '@/components/products/ProductStatusBadges'
 import { formatDateTime } from '@/lib/format'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -50,6 +51,14 @@ export default function ProductDetailsPage() {
       })
     return () => controller.abort()
   }, [id, reloadToken])
+
+  const handleLearningStatus = useCallback((learningStatus: ProductLearningStatus, lastLearnedAt: string | null) => {
+    setState((current) =>
+      current.kind === 'ready' && (current.product.learningStatus !== learningStatus || current.product.lastLearnedAt !== lastLearnedAt)
+        ? { kind: 'ready', product: { ...current.product, learningStatus, lastLearnedAt } }
+        : current,
+    )
+  }, [])
 
   async function handleUpdate(request: UpdateProductRequest) {
     setSaved(false)
@@ -100,7 +109,7 @@ export default function ProductDetailsPage() {
         <Alert role="status">
           <CheckCircle2 aria-hidden="true" />
           <AlertTitle>Product registered</AlertTitle>
-          <AlertDescription>It hasn't been learned yet. You can review and edit its configuration below.</AlertDescription>
+          <AlertDescription>It hasn't been learned yet: use "Learn product" below so MetaMate knows it before a demo.</AlertDescription>
         </Alert>
       )}
       {notice?.notice === 'reused' && (
@@ -133,11 +142,10 @@ export default function ProductDetailsPage() {
             <dt>Last updated</dt>
             <dd>{formatDateTime(product.updatedAt)}</dd>
           </dl>
-          <p className="text-xs text-muted-foreground">
-            Automatic product learning isn't available in MetaMate yet. Once it is, it will be started from this page.
-          </p>
         </CardContent>
       </Card>
+
+      <ProductLearningPanel productId={product.id} hasTestCredentials={product.hasTestCredentials} onStatusChange={handleLearningStatus} />
 
       <Card>
         <CardHeader>

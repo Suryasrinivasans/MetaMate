@@ -4,14 +4,17 @@ import { createApp } from './app.js';
 import { closeDatabase, isDatabaseReachable } from './storage/database.js';
 import { warmupKokoro } from './integrations/kokoroClient.js';
 import { logger } from './utils/logger.js';
+import { startEscalationCleanup } from './services/escalationCleanupService.js';
+import { attachSessionWebSocket } from './websocket/sessionWebSocket.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 const app = createApp();
 
-// A plain HTTP server is created explicitly so the session WebSocket server
-// can be attached to it later on the same port.
+// A plain HTTP server is created explicitly so the session WebSocket server shares its port.
 const server = createServer(app);
+const sessionWebSocket = attachSessionWebSocket(server);
+const stopEscalationCleanup = startEscalationCleanup();
 
 server.on('error', (error: NodeJS.ErrnoException) => {
   logger.error('HTTP server error', {
@@ -61,6 +64,11 @@ async function shutdown(reason: string, exitCode = 0): Promise<void> {
     process.exit(1);
   }, SHUTDOWN_TIMEOUT_MS);
   forceExit.unref();
+
+  // Stop listeners and close WebSockets first: open sockets would otherwise keep server.close() waiting.
+  stopEscalationCleanup();
+  await sessionWebSocket.close().catch(() => undefined);
+  logger.info('Session WebSocket closed');
 
   await new Promise<void>((resolve) => {
     if (!server.listening) {

@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router'
-import type { Product } from '@metamate/shared'
+import type { DemoSession, Product } from '@metamate/shared'
+import { Badge } from '@/components/ui/badge'
+import { OperatorKeyHint, operatorErrorMessage } from '@/components/analytics/AnalyticsUi'
+import { listDemoSessions } from '@/services/analyticsApi'
+import { SESSION_STATUS_LABELS, formatDuration } from '@/lib/format'
 import ErrorMessage from '@/components/ErrorMessage'
 import LoadingSpinner from '@/components/LoadingSpinner'
 import { CredentialStatusBadge, LearningStatusBadge } from '@/components/products/ProductStatusBadges'
@@ -95,6 +99,93 @@ export default function DashboardPage() {
           ))}
         </ul>
       )}
+
+      <RecentSessions products={state.kind === 'ready' ? state.products : []} reloadToken={reloadToken} />
     </div>
+  )
+}
+
+type SessionsState =
+  | { kind: 'loading' }
+  | { kind: 'error'; message: string; needsKey: boolean }
+  | { kind: 'ready'; sessions: DemoSession[] }
+
+function durationOf(session: DemoSession): string {
+  if (!session.startedAt || !session.endedAt) return '—'
+  return formatDuration(Math.max(0, (Date.parse(session.endedAt) - Date.parse(session.startedAt)) / 1000))
+}
+
+/** Operator view of the latest persisted sessions (GET /api/demo-sessions?limit=10), newest first. */
+function RecentSessions({ products, reloadToken }: { products: Product[]; reloadToken: number }) {
+  const [state, setState] = useState<SessionsState>({ kind: 'loading' })
+  const productName = new Map(products.map((p) => [p.id, p.name]))
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setState({ kind: 'loading' })
+    listDemoSessions(10, controller.signal)
+      .then((sessions) => setState({ kind: 'ready', sessions }))
+      .catch((error: unknown) => {
+        if (!isAbortError(error)) setState({ kind: 'error', ...operatorErrorMessage(error) })
+      })
+    return () => controller.abort()
+  }, [reloadToken])
+
+  return (
+    <section aria-labelledby="recent-sessions-heading" className="space-y-3">
+      <div className="flex items-center justify-between">
+        <h2 id="recent-sessions-heading" className="text-lg font-semibold tracking-tight">
+          Recent demo sessions
+        </h2>
+        <Link to="/analytics/calls" className="text-sm text-muted-foreground hover:text-foreground">
+          All calls with prospect names →
+        </Link>
+      </div>
+      {state.kind === 'loading' && <LoadingSpinner label="Loading sessions…" />}
+      {state.kind === 'error' && (
+        <ErrorMessage title="Couldn't load sessions" message={state.message}>
+          {state.needsKey && <OperatorKeyHint />}
+        </ErrorMessage>
+      )}
+      {state.kind === 'ready' && state.sessions.length === 0 && <p className="text-sm text-muted-foreground">No demos yet. Start one from "Start a demo".</p>}
+      {state.kind === 'ready' && state.sessions.length > 0 && (
+        <Card>
+          <CardContent className="overflow-x-auto p-0">
+            <table className="w-full text-sm">
+              <thead className="border-b text-left text-xs text-muted-foreground">
+                <tr>
+                  <th className="px-4 py-2 font-medium">Product</th>
+                  <th className="px-4 py-2 font-medium">Status</th>
+                  <th className="px-4 py-2 font-medium">Created</th>
+                  <th className="px-4 py-2 font-medium">Duration</th>
+                  <th className="px-4 py-2"><span className="sr-only">Analytics</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {state.sessions.map((session) => (
+                  <tr key={session.id} className="border-b last:border-0">
+                    <td className="px-4 py-2">{productName.get(session.productId) ?? 'Unknown product'}</td>
+                    <td className="px-4 py-2">
+                      <Badge variant={session.status === 'FAILED' ? 'destructive' : session.status === 'COMPLETED' ? 'secondary' : 'outline'}>
+                        {SESSION_STATUS_LABELS[session.status]}
+                      </Badge>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2 text-muted-foreground">{formatDateTime(session.createdAt)}</td>
+                    <td className="px-4 py-2">{durationOf(session)}</td>
+                    <td className="px-4 py-2 text-right">
+                      {session.status === 'COMPLETED' && session.startedAt && (
+                        <Link to={`/analytics/sessions/${session.id}`} className="font-medium text-orange-700 hover:underline dark:text-orange-400">
+                          Analytics →
+                        </Link>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+      )}
+    </section>
   )
 }

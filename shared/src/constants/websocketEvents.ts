@@ -6,7 +6,7 @@ import type {
   BrowserReadyPayload,
 } from '../types/browser.js';
 import type { AgentStatus, ConversationMessage } from '../types/conversation.js';
-import type { DemoSession } from '../types/demoSession.js';
+import type { DemoSession, ParticipantRole } from '../types/demoSession.js';
 import type {
   EscalationAssignedPayload,
   EscalationEventPayload,
@@ -24,6 +24,8 @@ export const WS_EVENTS = {
   SESSION_STARTED: 'session:started',
   SESSION_ENDED: 'session:ended',
   SESSION_ERROR: 'session:error',
+  /** Any lifecycle status change (incl. IN_PROGRESS <-> ESCALATING). Emitted by demoSessionService. */
+  SESSION_UPDATED: 'session:updated',
 
   AGENT_THINKING: 'agent:thinking',
   AGENT_SPEAKING: 'agent:speaking',
@@ -42,6 +44,8 @@ export const WS_EVENTS = {
   ESCALATION_ASSIGNED: 'escalation:assigned',
   ESCALATION_ACCEPTED: 'escalation:accepted',
   ESCALATION_RESOLVED: 'escalation:resolved',
+  /** Nobody could take the hand-off (none available, or the assignee did not accept in time). */
+  ESCALATION_UNAVAILABLE: 'escalation:unavailable',
 
   HUMAN_JOINED: 'human:joined',
   HUMAN_LEFT: 'human:left',
@@ -87,6 +91,7 @@ export interface WebSocketEventPayloads {
   'session:started': SessionLifecyclePayload;
   'session:ended': SessionLifecyclePayload;
   'session:error': SessionErrorPayload;
+  'session:updated': SessionLifecyclePayload;
 
   'agent:thinking': AgentStatusPayload;
   'agent:speaking': AgentStatusPayload;
@@ -104,6 +109,7 @@ export interface WebSocketEventPayloads {
   'escalation:assigned': EscalationAssignedPayload;
   'escalation:accepted': EscalationEventPayload;
   'escalation:resolved': EscalationEventPayload;
+  'escalation:unavailable': EscalationEventPayload;
 
   'human:joined': HumanParticipantPayload;
   'human:left': HumanParticipantPayload;
@@ -134,3 +140,35 @@ export interface TypedWebSocketEvent<TType extends WebSocketEventType> extends W
 export type SessionWebSocketEvent = {
   [TType in WebSocketEventType]: TypedWebSocketEvent<TType>;
 }[WebSocketEventType];
+
+// ---------- WebSocket protocol (transport only; not session events) ----------
+
+/** Path of the session WebSocket on the backend's HTTP server, e.g. ws://localhost:4000/ws. */
+export const SESSION_WS_PATH = '/ws';
+
+/**
+ * Close codes the server uses. 44xx codes are final for the client: do not reconnect.
+ * Anything else (1001, 1006, 1011, ...) is transient: reconnect with backoff.
+ */
+export const WS_CLOSE_CODES = {
+  /** Subscribe message malformed, or not sent in time. */
+  BAD_REQUEST: 4400,
+  /** Join key missing, invalid, expired or for another session. */
+  UNAUTHORIZED: 4401,
+  /** The session is COMPLETED or FAILED: there will be no more events. */
+  SESSION_ENDED: 4410,
+} as const;
+
+/**
+ * Client -> server. The first message must be `subscribe`, sent within a few seconds of connecting.
+ * The join key travels in the message body, never in the URL (URLs end up in logs).
+ */
+export type WebSocketClientMessage =
+  | { type: 'subscribe'; sessionId: string; joinKey: string }
+  /** Application-level heartbeat (browsers cannot send WebSocket ping frames). */
+  | { type: 'ping' };
+
+/** Server -> client control messages, sent on the same socket as SessionWebSocketEvent. */
+export type WebSocketControlMessage =
+  | { type: 'subscribed'; sessionId: string; role: ParticipantRole }
+  | { type: 'pong' };

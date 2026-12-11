@@ -11,6 +11,7 @@ import { requestLogger } from './middleware/requestLogger.js';
 import { healthRoutes } from './routes/healthRoutes.js';
 import { productRoutes } from './routes/productRoutes.js';
 import { demoSessionRoutes } from './routes/demoSessionRoutes.js';
+import { teamMemberRoutes } from './routes/teamMemberRoutes.js';
 import { registerSessionLifecycleBridge } from './services/sessionLifecycleBridge.js';
 
 /**
@@ -43,6 +44,7 @@ export function createApp(): express.Express {
   app.use('/api', healthRoutes);
   app.use('/api/products', productRoutes);
   app.use('/api/demo-sessions', demoSessionRoutes);
+  app.use('/api/team-members', teamMemberRoutes);
 
   app.use('/api/products/:productId/knowledge', productKnowledgeRoutes);
   // Dev B: AI runtime, escalation and analytics routes

@@ -78,6 +78,11 @@ const environmentSchema = z.object({
    * Optional in development (an ephemeral per-process secret is used); required in production.
    */
   SESSION_JOIN_SECRET: optionalString.pipe(z.string().min(32, 'must be at least 32 characters').optional()),
+  /**
+   * Protects operator-only endpoints (team members, expert invitation links). Optional in development
+   * (those endpoints are then open locally); without it they are disabled in production.
+   */
+  OPERATOR_API_KEY: optionalString.pipe(z.string().min(24, 'must be at least 24 characters').optional()),
 
   // Dev B provider variables. Optional at startup so the app boots without them; each
   // integration client throws a clear error when its credential is missing at use time.
@@ -159,4 +164,6 @@ export const environment = {
   credentialEncryptionKey: parsed.data.CREDENTIALS_ENCRYPTION_KEY,
   /** undefined when not configured. Never log or serialise this value. */
   sessionJoinSecret: parsed.data.SESSION_JOIN_SECRET,
+  /** undefined when not configured. Never log or serialise this value. */
+  operatorApiKey: parsed.data.OPERATOR_API_KEY,
 } as const;
