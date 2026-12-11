@@ -46,18 +46,25 @@ export async function startNativeScreenShare(sessionId: string, roomName: string
   }, 1000);
   heartbeat.unref();
 
-  cdp.on('Page.screencastFrame', (frame: { data: string; sessionId: number }) => {
-    // Always ack so Chrome keeps sending, then decide whether to use the frame.
-    void cdp.send('Page.screencastFrameAck', { sessionId: frame.sessionId }).catch(() => undefined);
-    const now = Date.now();
-    if (stopped || busy || now - last < MIN_FRAME_GAP_MS) {
-      stats.framesDropped++;
+  // Trailing-edge throttle: keep only the LATEST frame and publish it once the gap has passed.
+  // Chrome sends frames only when the page changes, so a dropped frame could be the final, fully
+  // rendered state (prices, descriptions) and the stage would stay stale until the next change.
+  let pending: string | null = null;
+  let flushTimer: NodeJS.Timeout | null = null;
+
+  const publishLatest = (): void => {
+    flushTimer = null;
+    if (stopped || !pending) return;
+    if (busy) {
+      flushTimer = setTimeout(publishLatest, 20);
       return;
     }
+    const data = pending;
+    pending = null;
     busy = true;
-    last = now;
+    last = Date.now();
     try {
-      const decoded = jpeg.decode(Buffer.from(frame.data, 'base64'), { useTArray: true, formatAsRGBA: true });
+      const decoded = jpeg.decode(Buffer.from(data, 'base64'), { useTArray: true, formatAsRGBA: true });
       // Letterbox is unnecessary: the page viewport is 1280x720; resize only if it differs.
       const rgba = decoded.width === WIDTH && decoded.height === HEIGHT ? decoded.data : resizeNearest(decoded.data, decoded.width, decoded.height);
       source.captureFrame(new VideoFrame(rgba, WIDTH, HEIGHT, VideoBufferType.RGBA));
@@ -69,6 +76,17 @@ export async function startNativeScreenShare(sessionId: string, roomName: string
     } finally {
       busy = false;
     }
+  };
+
+  cdp.on('Page.screencastFrame', (frame: { data: string; sessionId: number }) => {
+    // Always ack so Chrome keeps sending.
+    void cdp.send('Page.screencastFrameAck', { sessionId: frame.sessionId }).catch(() => undefined);
+    if (stopped) return;
+    if (pending) stats.framesDropped++; // superseded by a newer frame before it was published
+    pending = frame.data;
+    if (flushTimer) return;
+    const wait = Math.max(0, MIN_FRAME_GAP_MS - (Date.now() - last));
+    flushTimer = setTimeout(publishLatest, wait);
   });
 
   await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: WIDTH, maxHeight: HEIGHT, everyNthFrame: 1 });
@@ -79,6 +97,7 @@ export async function startNativeScreenShare(sessionId: string, roomName: string
     stop: async () => {
       stopped = true;
       clearInterval(heartbeat);
+      if (flushTimer) clearTimeout(flushTimer);
       await cdp.send('Page.stopScreencast').catch(() => undefined);
       await cdp.detach().catch(() => undefined);
     },

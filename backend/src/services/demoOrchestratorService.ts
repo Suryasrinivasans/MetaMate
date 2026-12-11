@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { environment } from '../config/environment.js';
 import { waitForKokoro } from '../integrations/kokoroClient.js';
+import { prewarmSpeech } from '../integrations/ttsClient.js';
 import { disconnectAgent } from '../integrations/livekitAgentClient.js';
 import { groqJson } from '../integrations/aiProviderClient.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -61,6 +62,10 @@ async function idleIfSilent(sessionId: string): Promise<void> {
   if (!getSpeaker(sessionId)) await emitAgentStatus(sessionId, 'IDLE');
 }
 
+function greetingText(prospectName: string, productName: string): string {
+  return `Hi ${prospectName}, I'm MetaMate, an AI assistant. I'll walk you through ${productName}. What would you like to see first?`;
+}
+
 /** Phase-1 contract for Dev A: AI joins the session and greets. Voice joins the room in voiceService. */
 export async function startAgent(sessionId: string): Promise<void> {
   const ctx = await getSessionContext(sessionId);
@@ -79,10 +84,7 @@ export async function startAgent(sessionId: string): Promise<void> {
       logger.warn('Voice unavailable; continuing with text only', { sessionId, error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
     }
   }
-  await agentSay(
-    sessionId,
-    `Hi ${ctx.prospect.name}, I'm MetaMate, an AI assistant. I'll walk you through ${ctx.product.name}. What would you like to see first?`,
-  );
+  await agentSay(sessionId, greetingText(ctx.prospect.name, ctx.product.name));
   await idleIfSilent(sessionId);
 }
 
@@ -97,6 +99,8 @@ export async function startDemo(sessionId: string): Promise<{ liveUrl: string | 
   const ctx = await getSessionContext(sessionId);
   if (!ctx) throw new AppError(404, 'SESSION_NOT_FOUND', 'Demo session not found');
   const { product, session } = ctx;
+  // Synthesize the greeting while the browser starts (~1 min), so the agent speaks as soon as it joins.
+  void prewarmSpeech(sessionId, greetingText(ctx.prospect.name, product.name));
 
   try {
     await setStatus(sessionId, 'INITIALIZING');
