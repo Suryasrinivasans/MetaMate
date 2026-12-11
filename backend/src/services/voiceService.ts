@@ -1,6 +1,6 @@
 import { AudioFrame, AudioStream, type RemoteAudioTrack, type RemoteParticipant } from '@livekit/rtc-node';
 import { groqTranscribe } from '../integrations/aiProviderClient.js';
-import { SpeechUnavailableError, clearSpeechCache, splitSentences, synthesizeSpeechCached } from '../integrations/ttsClient.js';
+import { SpeechUnavailableError, clearSpeechCache, splitForSpeech, synthesizeSpeechCached } from '../integrations/ttsClient.js';
 import {
   AGENT_SAMPLE_RATE,
   connectAgent,
@@ -130,7 +130,7 @@ function enqueueSpeech(sessionId: string, text: string): Promise<void> {
     try {
       // Sentence pipelining: sentence N+1 is synthesized while sentence N plays, so speech starts after
       // the FIRST sentence is ready. Synthesis itself is serialized by the provider queue.
-      const parts = splitSentences(text);
+      const parts = splitForSpeech(text);
       let next = synthesizeSpeechCached(sessionId, parts[0] ?? text);
       let spokeAny = false;
       for (let i = 0; i < parts.length; i++) {
