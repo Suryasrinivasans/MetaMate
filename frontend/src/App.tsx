@@ -9,6 +9,7 @@ import LandingPage from '@/pages/LandingPage'
 import NotFoundPage from '@/pages/NotFoundPage'
 import ProductDetailsPage from '@/pages/ProductDetailsPage'
 import ProductSetupPage from '@/pages/ProductSetupPage'
+import TeamMembersPage from '@/pages/TeamMembersPage'
 
 // The meeting page pulls in the LiveKit SDK: load it only when a meeting is opened.
 const DemoRoomPage = lazy(() => import('@/pages/DemoRoomPage'))
@@ -36,6 +37,7 @@ export default function App() {
         <Route path="/products/new" element={<ProductSetupPage />} />
         <Route path="/products/:id" element={<ProductDetailsPage />} />
         <Route path="/demo" element={<DemoRequestPage />} />
+        <Route path="/team" element={<TeamMembersPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Route>
     </Routes>

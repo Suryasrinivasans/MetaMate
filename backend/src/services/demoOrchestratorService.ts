@@ -21,7 +21,7 @@ import {
 } from './browserAutomationService.js';
 import { generateAnalytics } from './analyticsService.js';
 import { agentSay, decide, recordUtterance } from './conversationService.js';
-import { escalate } from './escalationService.js';
+import { escalate, resolveEscalation } from './escalationService.js';
 import { learnProduct } from './productLearningService.js';
 import { emitAgentStatus, emitLifecycle, emitSessionError, publish, setStatus } from './sessionHooks.js';
 import { startScreenShare, stopScreenShare } from './screenShareService.js';
@@ -169,15 +169,20 @@ export async function handleProspectMessage(sessionId: string, text: string): Pr
   let reply = decision.reply;
   switch (decision.intent) {
     case 'ESCALATE': {
-      const outcome = await escalate({
-        sessionId,
-        question: text,
-        reason: decision.escalation?.reason || 'Requires a human',
-        category: decision.escalation?.category ?? 'UNKNOWN_ANSWER',
-      });
-      reply = outcome.agentMessage;
-      // Only a real live handoff silences the agent; a booked follow-up does not.
-      if (outcome.kind === 'LIVE_HANDOFF') setSessionStatusQuiet(sessionId, true, outcome.escalation.id);
+      try {
+        const outcome = await escalate({
+          sessionId,
+          question: text,
+          reason: decision.escalation?.reason || 'Requires a human',
+          category: decision.escalation?.category ?? 'UNKNOWN_ANSWER',
+        });
+        reply = outcome.agentMessage;
+        // Only a real live handoff silences the agent; a booked follow-up does not.
+        if (outcome.kind === 'LIVE_HANDOFF') setSessionStatusQuiet(sessionId, true, outcome.escalation.id);
+      } catch (error) {
+        if (!(error instanceof AppError) || error.code !== 'ESCALATION_ACTIVE') throw error;
+        reply = "I've already asked a teammate to join us; they'll be with you shortly.";
+      }
       break;
     }
     case 'SHOW':
@@ -312,6 +317,13 @@ export async function onEscalationResolved(sessionId: string): Promise<string | 
 export async function handleHumanUtterance(sessionId: string, text: string, teamMemberId: string | null, name: string | null): Promise<boolean> {
   await recordUtterance(sessionId, 'HUMAN', text.trim().slice(0, 1000), name, teamMemberId ?? undefined);
   if (isQuiet(sessionId) && CONTINUE_CUE.test(text)) {
+    // The spoken hand-back closes the escalation too, so every screen shows the same state.
+    const escalationId = getQuietEscalationId(sessionId);
+    if (escalationId) {
+      await resolveEscalation(escalationId).catch((error: unknown) =>
+        logger.warn('Could not resolve escalation on spoken hand-back', { sessionId, error: error instanceof Error ? error.message : String(error) }),
+      );
+    }
     await onEscalationResolved(sessionId);
     return true;
   }

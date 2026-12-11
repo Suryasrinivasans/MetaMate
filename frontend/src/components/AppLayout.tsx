@@ -27,6 +27,14 @@ export default function AppLayout() {
           >
             Start a demo
           </NavLink>
+          <NavLink
+            to="/team"
+            className={({ isActive }) =>
+              cn('text-sm text-muted-foreground hover:text-foreground', isActive && 'font-medium text-foreground')
+            }
+          >
+            Team
+          </NavLink>
         </nav>
       </header>
       <main className="mx-auto max-w-5xl px-4 py-8">
