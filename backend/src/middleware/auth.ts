@@ -62,7 +62,7 @@ export interface SessionAccessRules {
   staff?: readonly StaffRole[];
 }
 
-function joinKeyFrom(req: Request): string | null {
+export function joinKeyFrom(req: Request): string | null {
   const body = req.body as unknown;
   if (body && typeof body === 'object' && 'joinKey' in body) {
     const key = (body as { joinKey: unknown }).joinKey;

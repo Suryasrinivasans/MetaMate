@@ -20,6 +20,7 @@ const FORWARDED: ReadonlySet<WebSocketEventType> = new Set<WebSocketEventType>([
   'session:started',
   'session:ended',
   'session:error',
+  'session:updated',
   'agent:thinking',
   'agent:speaking',
   'agent:idle',
@@ -32,6 +33,7 @@ const FORWARDED: ReadonlySet<WebSocketEventType> = new Set<WebSocketEventType>([
   'escalation:assigned',
   'escalation:accepted',
   'escalation:resolved',
+  'escalation:unavailable',
   'human:joined',
   'human:left',
 ]);
@@ -39,15 +41,25 @@ const FORWARDED: ReadonlySet<WebSocketEventType> = new Set<WebSocketEventType>([
 /** Room naming convention from demoSessionService.createDemoSession. */
 export const roomNameFor = (sessionId: string): string => `mm-${sessionId}`;
 
-/** Returns the JSON to send, or null when the event must not leave the backend. */
-export function toMeetingEventPayload(event: SessionWebSocketEvent): string | null {
+/**
+ * The participant-safe copy of an event, or null when it must not leave the backend. Used for both
+ * participant channels: the LiveKit room (below) and the session WebSocket (websocket/sessionWebSocket.ts).
+ */
+export function toParticipantEvent(event: SessionWebSocketEvent): SessionWebSocketEvent | null {
   if (!FORWARDED.has(event.type)) return null;
   let payload: unknown = event.payload;
   if (event.type.startsWith('session:') && payload && typeof payload === 'object' && 'session' in payload) {
     const { session } = payload as { session: Record<string, unknown> };
     payload = { ...(payload as object), session: { ...session, assignedTeamMemberId: null } };
   }
-  const json = JSON.stringify({ type: event.type, sessionId: event.sessionId, timestamp: event.timestamp, payload });
+  return { type: event.type, sessionId: event.sessionId, timestamp: event.timestamp, payload } as SessionWebSocketEvent;
+}
+
+/** Returns the JSON to send to the room, or null when the event must not leave the backend (or is too big). */
+export function toMeetingEventPayload(event: SessionWebSocketEvent): string | null {
+  const safe = toParticipantEvent(event);
+  if (!safe) return null;
+  const json = JSON.stringify(safe);
   return Buffer.byteLength(json) <= MAX_BYTES ? json : null;
 }
 

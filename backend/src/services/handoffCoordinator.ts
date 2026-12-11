@@ -1,4 +1,4 @@
-import type { EscalationCategory, TeamMemberRole } from '@metamate/shared';
+import { EXPERT_JOIN_TIMEOUT_SECONDS, HUMAN_REJOIN_GRACE_SECONDS, type EscalationCategory, type TeamMemberRole } from '@metamate/shared';
 import { AppError } from '../middleware/errorHandler.js';
 import type { EscalationRow, TeamMemberRow } from '../storage/schema.js';
 import { logger } from '../utils/logger.js';
@@ -29,8 +29,9 @@ import {
  * Invitation URLs and join keys are never stored here or logged.
  */
 
-export const HANDOFF_JOIN_TIMEOUT_MS = 120_000;
-export const HANDOFF_DISCONNECT_GRACE_MS = 20_000;
+// Shared with the frontend (countdown in the prospect's banner): 120 s and 20 s.
+export const HANDOFF_JOIN_TIMEOUT_MS = EXPERT_JOIN_TIMEOUT_SECONDS * 1000;
+export const HANDOFF_DISCONNECT_GRACE_MS = HUMAN_REJOIN_GRACE_SECONDS * 1000;
 
 export type HandoffPhase = 'WAITING_FOR_EXPERT' | 'HUMAN_ACTIVE';
 

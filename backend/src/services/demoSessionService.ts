@@ -20,8 +20,9 @@ import {
 import { AppError } from '../middleware/errorHandler.js';
 import { environment } from '../config/environment.js';
 import { findProductById } from '../storage/productStore.js';
+import { findJoinableEscalationForMember } from '../storage/escalationStore.js';
 import { findTeamMemberById } from '../storage/teamMemberStore.js';
-import type { DemoSessionRow, ProspectRow } from '../storage/schema.js';
+import type { DemoSessionRow, ProspectRow, TeamMemberRow } from '../storage/schema.js';
 import {
   findSessionById,
   insertSessionWithProspect,
@@ -29,6 +30,7 @@ import {
   type SessionStatusExtra,
 } from '../storage/sessionStore.js';
 import { logger } from '../utils/logger.js';
+import { publish } from './sessionHooks.js';
 import { assertJoinKeysAvailable, signJoinGrant, verifyJoinGrant, type JoinGrant } from '../utils/sessionJoinToken.js';
 
 /** How long the prospect's join key stays valid (covers waiting + the demo itself). */
@@ -96,7 +98,7 @@ function requireLiveKit(): void {
   }
 }
 
-async function requireSession(id: string): Promise<DemoSessionRow> {
+export async function requireSession(id: string): Promise<DemoSessionRow> {
   const session = await findSessionById(id);
   if (!session) throw new AppError(404, 'NOT_FOUND', 'Demo session not found');
   return session;
@@ -120,7 +122,12 @@ export async function transitionDemoSessionStatus(
       throw new AppError(409, 'INVALID_STATUS_TRANSITION', `A ${current.status.toLowerCase()} demo session cannot become ${to.toLowerCase()}`);
     }
     const updated = await updateSessionStatusIf(sessionId, current.status, to, extra);
-    if (updated) return toDemoSessionDto(updated);
+    if (updated) {
+      const dto = toDemoSessionDto(updated);
+      // After the write succeeded: every status change reaches the session's WebSocket subscribers.
+      void publish(sessionId, 'session:updated', { session: dto });
+      return dto;
+    }
     // Status changed between read and write: re-read and re-validate.
   }
   throw new AppError(409, 'CONFLICT', 'The demo session changed at the same time. Please try again.');
@@ -304,19 +311,48 @@ function authorize(sessionId: string, joinKey: string, allowed: readonly Partici
   return grant;
 }
 
-/** POST /api/demo-sessions/:id/join: LiveKit token for the participant named in the join key. */
-export async function joinDemoSession(id: string, joinKey: string): Promise<JoinDemoSessionResponse> {
-  // AGENT keys are never accepted over HTTP; the agent uses createAgentConnection in-process.
-  const grant = authorize(id, joinKey, ['PROSPECT', 'HUMAN']);
-  const session = await requireSession(id);
-  if (isTerminalSessionStatus(session.status)) throw new AppError(409, 'SESSION_ENDED', 'This demo has already ended.');
-  if (!JOINABLE.includes(session.status)) throw new AppError(409, 'SESSION_NOT_READY', 'This demo is not ready to join yet.');
-  requireLiveKit();
+export interface AuthorizedParticipant {
+  grant: JoinGrant;
+  session: DemoSessionRow;
+  /** Set for HUMAN grants: the invited team member (still exists). */
+  teamMember: TeamMemberRow | null;
+}
+
+/**
+ * Full participant check for any session-scoped request (HTTP or WebSocket): signature, expiry,
+ * session, allowed role, and that the subject is this session's prospect or an existing team member.
+ * Every failure is the same 401 so a caller cannot probe which part was wrong. Does not check status.
+ */
+export async function authorizeSessionParticipant(
+  sessionId: string,
+  joinKey: string | null | undefined,
+  allowed: readonly ParticipantRole[],
+): Promise<AuthorizedParticipant> {
+  if (!joinKey) throw new AppError(401, 'INVALID_JOIN_KEY', 'This join link is invalid or has expired.');
+  const grant = authorize(sessionId, joinKey, allowed);
+  const session = await requireSession(sessionId);
+  let teamMember: TeamMemberRow | null = null;
   if (grant.role === 'PROSPECT' && grant.subject !== session.prospectId) {
     throw new AppError(401, 'INVALID_JOIN_KEY', 'This join link is invalid or has expired.');
   }
-  if (grant.role === 'HUMAN' && !(await findTeamMemberById(grant.subject))) {
-    throw new AppError(401, 'INVALID_JOIN_KEY', 'This join link is invalid or has expired.');
+  if (grant.role === 'HUMAN') {
+    teamMember = await findTeamMemberById(grant.subject);
+    if (!teamMember) throw new AppError(401, 'INVALID_JOIN_KEY', 'This join link is invalid or has expired.');
+  }
+  return { grant, session, teamMember };
+}
+
+/** POST /api/demo-sessions/:id/join: LiveKit token for the participant named in the join key. */
+export async function joinDemoSession(id: string, joinKey: string): Promise<JoinDemoSessionResponse> {
+  // AGENT keys are never accepted over HTTP; the agent uses createAgentConnection in-process.
+  const { grant, session } = await authorizeSessionParticipant(id, joinKey, ['PROSPECT', 'HUMAN']);
+  if (isTerminalSessionStatus(session.status)) throw new AppError(409, 'SESSION_ENDED', 'This demo has already ended.');
+  if (!JOINABLE.includes(session.status)) throw new AppError(409, 'SESSION_NOT_READY', 'This demo is not ready to join yet.');
+  requireLiveKit();
+  // An invited expert gets media access only while the session's current hand-off is assigned to them
+  // (waiting for them, in progress, or a late arrival). Entering the room is what marks it ACCEPTED.
+  if (grant.role === 'HUMAN' && !(await findJoinableEscalationForMember(id, grant.subject))) {
+    throw new AppError(409, 'NO_OPEN_HANDOFF', 'There is no open hand-off for you in this demo any more.');
   }
 
   await ensureRoom(session);

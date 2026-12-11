@@ -100,3 +100,8 @@ export async function listSessionsWithDetails(options: { teamMemberId?: string; 
     .orderBy(desc(sql`coalesce(${demoSessions.scheduledFor}, ${demoSessions.createdAt})`))
     .limit(options.limit ?? 200);
 }
+
+/** Newest sessions first (operator dashboard). */
+export async function listRecentSessions(limit: number): Promise<DemoSessionRow[]> {
+  return db.select().from(demoSessions).orderBy(desc(demoSessions.createdAt)).limit(limit);
+}

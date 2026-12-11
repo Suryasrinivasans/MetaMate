@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { environment } from '../config/environment.js';
 import { waitForKokoro } from '../integrations/kokoroClient.js';
 import { prewarmSpeech } from '../integrations/ttsClient.js';
-import { disconnectAgent, getConnection, onParticipantChange } from '../integrations/livekitAgentClient.js';
+import { connectAgent, disconnectAgent, getConnection, onParticipantChange } from '../integrations/livekitAgentClient.js';
 import { groqJson } from '../integrations/aiProviderClient.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { BROWSER_PLANNER_SYSTEM, RECAP_SYSTEM } from '../prompts/prompts.js';
@@ -23,7 +23,7 @@ import { generateAnalytics } from './analyticsService.js';
 import { agentSay, decide, recordUtterance } from './conversationService.js';
 import { escalate, handoffs, resolveEscalation, setHandoffResumeHandler } from './escalationService.js';
 import { buildResumeLine, createHandback, type HandbackResult, type RecapDeps } from './handback.js';
-import { isContinueCue } from './handoffMessages.js';
+import { composeResumeLine, isContinueCue } from './handoffMessages.js';
 import { getEscalation } from '../storage/escalationStore.js';
 import { handleRescheduleReply, rescheduleDeps } from './followUpScheduler.js';
 import { teamMemberIdFromIdentity, type ParticipantInfo } from './handoffCoordinator.js';
@@ -62,10 +62,24 @@ function toAction(plan: z.infer<typeof plannerSchema>): BrowserAction | null {
   }
 }
 
-/** Feeds LiveKit join/leave events to the handoff coordinator (the only source of "the expert joined"). */
-function watchParticipants(sessionId: string, roomName: string): void {
-  const connection = getConnection(roomName);
-  if (!connection) return;
+/**
+ * Feeds LiveKit join/leave events to the handoff coordinator (the only source of "the expert joined").
+ * Normally reuses the voice/screen-share connection; if neither opened one, the agent connects anyway,
+ * otherwise an expert who really joined would be reported as "couldn't join".
+ */
+async function watchParticipants(sessionId: string, roomName: string): Promise<void> {
+  let connection = getConnection(roomName);
+  if (!connection) {
+    try {
+      connection = await connectAgent(roomName);
+    } catch (error) {
+      logger.warn('Agent room connection unavailable; expert joins cannot be detected', {
+        sessionId,
+        error: error instanceof Error ? error.message.slice(0, 200) : 'unknown',
+      });
+      return;
+    }
+  }
   const info = (p: { identity: string; name?: string; attributes: Record<string, string> }): ParticipantInfo => ({
     identity: p.identity,
     name: p.name ?? null,
@@ -105,7 +119,7 @@ export async function startAgent(sessionId: string): Promise<void> {
       logger.warn('Voice unavailable; continuing with text only', { sessionId, error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
     }
     // Expert join detection needs only the agent's room connection (screen share also opens it), not voice.
-    watchParticipants(sessionId, ctx.session.roomName);
+    await watchParticipants(sessionId, ctx.session.roomName);
   }
   await agentSay(sessionId, greetingText(ctx.prospect.name, ctx.product.name));
   await idleIfSilent(sessionId);
@@ -330,6 +344,13 @@ const recapDeps: RecapDeps = {
   pageTitle: async (sessionId) => (hasBrowser(sessionId) ? (await getBrowserState(sessionId)).pageTitle : null),
 };
 
+/**
+ * Handbacks requested over HTTP: the recap is spoken in the background so the request returns as soon
+ * as the escalation is resolved (speech can take several seconds). `cancelled` = the prospect withdrew
+ * the request before the expert joined, so there is nothing to thank them for or recap.
+ */
+const apiHandbacks = new Map<string, { cancelled: boolean }>();
+
 /** Returns control to the agent. Resumes the walkthrough from the current screen (no navigation). */
 export const handBack = createHandback({
   coordinator: handoffs,
@@ -337,11 +358,36 @@ export const handBack = createHandback({
   async resume(sessionId, { escalationId, expertName, leadIn }) {
     setSessionStatusQuiet(sessionId, false);
     await setStatus(sessionId, 'IN_PROGRESS');
-    const line = await buildResumeLine(sessionId, { escalationId, expertName }, recapDeps);
-    await agentSay(sessionId, leadIn ? `${leadIn} ${line}` : line);
-    await idleIfSilent(sessionId);
+    const viaApi = apiHandbacks.get(escalationId);
+    apiHandbacks.delete(escalationId);
+    const speak = async () => {
+      const line = viaApi?.cancelled
+        ? composeResumeLine('No problem, we can carry on without waiting.', await recapDeps.pageTitle(sessionId).catch(() => null))
+        : await buildResumeLine(sessionId, { escalationId, expertName }, recapDeps);
+      await agentSay(sessionId, leadIn ? `${leadIn} ${line}` : line);
+      await idleIfSilent(sessionId);
+    };
+    if (!viaApi) return speak();
+    void speak().catch((error: unknown) =>
+      logger.warn('Resume line failed', { sessionId, error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' }),
+    );
   },
 });
+
+/**
+ * POST /escalations/:id/resolve (the route has already authorised the caller). Idempotent; returns
+ * once the escalation is resolved and the agent unmuted, while the resume line is still being spoken.
+ */
+export async function handBackFromApi(sessionId: string, escalationId: string, by: 'EXPERT' | 'PROSPECT'): Promise<HandbackResult> {
+  const active = handoffs.get(sessionId);
+  const cancelled = by === 'PROSPECT' && active?.escalationId === escalationId && active.phase === 'WAITING_FOR_EXPERT';
+  apiHandbacks.set(escalationId, { cancelled });
+  try {
+    return await handBack(sessionId, { escalationId, actor: { kind: 'API' } });
+  } finally {
+    apiHandbacks.delete(escalationId);
+  }
+}
 
 /** Hands the active handoff back to the agent (recovery, tests). Idempotent. */
 export async function onEscalationResolved(sessionId: string): Promise<HandbackResult> {

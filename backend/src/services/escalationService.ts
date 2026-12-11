@@ -1,9 +1,11 @@
 import {
-  isTerminalSessionStatus,
+  ACTIVE_ESCALATION_STATUSES,
+  isActiveEscalationStatus,
   type BrowserActionCompletedPayload,
   type ConversationMessage,
   type EscalationCategory,
   type HandoffContext,
+  type SessionEscalation,
   type TeamMemberRole,
 } from '@metamate/shared';
 import { groqJson } from '../integrations/aiProviderClient.js';
@@ -18,19 +20,20 @@ import {
   updateEscalation,
   updateEscalationIf,
 } from '../storage/escalationStore.js';
+import { findTeamMemberById, findTeamMembersByIds } from '../storage/teamMemberStore.js';
 import { listEvents } from '../storage/sessionEventStore.js';
-import type { EscalationRow } from '../storage/schema.js';
+import type { EscalationRow, TeamMemberRow } from '../storage/schema.js';
+import { logger } from '../utils/logger.js';
 import { setSessionStatusQuiet } from './agentState.js';
 import { getBrowserState } from './browserAutomationService.js';
+import { agentSay } from './conversationService.js';
 import { createHumanInvitation } from './demoSessionService.js';
 import { toEscalation, toMessage, toTeamMemberSummary } from './dtoMappers.js';
 import { notifyExpert } from './expertNotificationService.js';
 import { createHandoffCoordinator, type EscalationOutcome } from './handoffCoordinator.js';
 import { publish, setStatus } from './sessionHooks.js';
 import { pickOwnerNow } from './teamAvailabilityService.js';
-import { findTeamMemberById } from '../storage/teamMemberStore.js';
 import { findSessionById } from '../storage/sessionStore.js';
-import { agentSay } from './conversationService.js';
 
 export { detectEscalationTrigger } from './escalationTriggers.js';
 export type { EscalationKind, EscalationOutcome } from './handoffCoordinator.js';
@@ -63,6 +66,12 @@ async function inferInterest(sessionId: string, question: string): Promise<strin
   }
 }
 
+/** Returns an ESCALATING session to IN_PROGRESS (no-op otherwise, e.g. if it has ended meanwhile). */
+async function returnSessionToDemo(sessionId: string): Promise<void> {
+  const ctx = await getSessionContext(sessionId);
+  if (ctx?.session.status === 'ESCALATING') await setStatus(sessionId, 'IN_PROGRESS');
+}
+
 /** Called when the coordinator hands control back (e.g. the expert left): registered by the orchestrator. */
 type ResumeHandler = (sessionId: string, escalationId: string, line: string) => Promise<void>;
 let resumeHandler: ResumeHandler | null = null;
@@ -70,7 +79,7 @@ export function setHandoffResumeHandler(handler: ResumeHandler | null): void {
   resumeHandler = handler;
 }
 
-/** The process-wide coordinator: one live handoff per session. */
+/** The process-wide coordinator: one live handoff per session (Dev B's handoffCoordinator). */
 export const handoffs = createHandoffCoordinator({
   async openEscalation(request) {
     const escalation = await createEscalation({
@@ -98,9 +107,11 @@ export const handoffs = createHandoffCoordinator({
     return updated;
   },
   async markUnavailable(escalation) {
-    const updated = (await updateEscalation(escalation.id, { status: 'UNAVAILABLE' })) ?? escalation;
-    await publish(escalation.sessionId, 'escalation:requested', { escalation: toEscalation(updated) });
-    await setStatus(escalation.sessionId, 'IN_PROGRESS');
+    // Compare-and-set: a handoff that was resolved meanwhile (e.g. the prospect cancelled) stays resolved.
+    const updated = await updateEscalationIf(escalation.id, ACTIVE_ESCALATION_STATUSES, { status: 'UNAVAILABLE' });
+    if (!updated) return (await getEscalation(escalation.id)) ?? escalation;
+    await returnSessionToDemo(escalation.sessionId);
+    await publish(escalation.sessionId, 'escalation:unavailable', { escalation: toEscalation(updated) });
     return updated;
   },
   async markAccepted(escalationId, teamMemberId) {
@@ -138,6 +149,7 @@ export const handoffs = createHandoffCoordinator({
 /**
  * Starts an escalation, or returns the one already in progress for this session (ALREADY_ACTIVE).
  * LIVE_HANDOFF only when an owner was assigned AND a real invitation was created; the agent is then quiet.
+ * Only while the demo is running: before the start nobody is there to hand over to, after the end nothing is.
  */
 export async function escalate(input: {
   sessionId: string;
@@ -147,17 +159,32 @@ export async function escalate(input: {
 }): Promise<EscalationOutcome> {
   const ctx = await getSessionContext(input.sessionId);
   if (!ctx) throw new AppError(404, 'SESSION_NOT_FOUND', 'Demo session not found');
-  if (isTerminalSessionStatus(ctx.session.status)) throw new AppError(409, 'SESSION_ENDED', 'This demo has already ended.');
+  if (ctx.session.status !== 'IN_PROGRESS' && ctx.session.status !== 'ESCALATING') {
+    throw new AppError(409, 'SESSION_NOT_IN_PROGRESS', 'A teammate can only join once the demo has started.');
+  }
   return handoffs.escalate({ ...input, requiredRole: ROLE_FOR_CATEGORY[input.category] });
 }
 
-/** Marks the escalation ACCEPTED (the expert is really in the call). Used by the join lifecycle. */
+/**
+ * Marks the escalation ACCEPTED: the assigned expert is really in the call (called by the handoff
+ * coordinator when their LiveKit participant joins; opening or "accepting" the invitation never does).
+ * Also from UNAVAILABLE, for an expert who joins after the join timeout while the invitation is valid.
+ * Idempotent while ACCEPTED; never reopens a RESOLVED escalation.
+ */
 export async function acceptEscalation(escalationId: string, teamMemberId: string): Promise<EscalationRow> {
   const existing = await getEscalation(escalationId);
   if (!existing) throw new AppError(404, 'ESCALATION_NOT_FOUND', 'Escalation not found');
-  if (existing.status === 'RESOLVED') throw new AppError(409, 'ESCALATION_CLOSED', 'Escalation is already resolved');
-  const updated = await updateEscalation(escalationId, { status: 'ACCEPTED', assignedTeamMemberId: teamMemberId, acceptedAt: new Date() });
-  if (!updated) throw new AppError(404, 'ESCALATION_NOT_FOUND', 'Escalation not found');
+  if (existing.assignedTeamMemberId !== teamMemberId) {
+    throw new AppError(403, 'NOT_ASSIGNEE', 'This hand-off is assigned to someone else.');
+  }
+  if (existing.status === 'ACCEPTED') return existing;
+  const updated = await updateEscalationIf(escalationId, ['ASSIGNED', 'UNAVAILABLE'], { status: 'ACCEPTED', acceptedAt: new Date() });
+  if (!updated) {
+    // Lost a race (resolved at the same moment, or a duplicate join event): report the final state.
+    const latest = await getEscalation(escalationId);
+    if (latest?.status === 'ACCEPTED') return latest;
+    throw new AppError(409, 'ESCALATION_CLOSED', 'This hand-off request is no longer active.');
+  }
   await setSessionAssignee(existing.sessionId, teamMemberId);
   await publish(existing.sessionId, 'escalation:accepted', { escalation: toEscalation(updated) });
   return updated;
@@ -166,7 +193,7 @@ export async function acceptEscalation(escalationId: string, teamMemberId: strin
 /**
  * Idempotent: the first call marks it RESOLVED, returns the session to IN_PROGRESS and publishes
  * escalation:resolved (changed = true). Later calls return the resolved row unchanged (changed = false).
- * The orchestrator resumes the agent only when changed (see onEscalationResolved).
+ * The orchestrator resumes the agent only when changed (see handBack).
  */
 export async function resolveEscalation(escalationId: string): Promise<{ escalation: EscalationRow; changed: boolean }> {
   const updated = await updateEscalationIf(escalationId, OPEN_STATUSES, { status: 'RESOLVED', resolvedAt: new Date() });
@@ -177,7 +204,7 @@ export async function resolveEscalation(escalationId: string): Promise<{ escalat
   }
   // Closing an older escalation must not end a newer handoff that is still in progress.
   const current = handoffs.get(updated.sessionId);
-  if (!current || current.escalationId === updated.id) await setStatus(updated.sessionId, 'IN_PROGRESS');
+  if (!current || current.escalationId === updated.id) await returnSessionToDemo(updated.sessionId);
   await publish(updated.sessionId, 'escalation:resolved', { escalation: toEscalation(updated) });
   return { escalation: updated, changed: true };
 }
@@ -188,13 +215,35 @@ export async function requireEscalation(escalationId: string): Promise<Escalatio
   return escalation;
 }
 
-export const listSessionEscalations = listEscalationsForSession;
+/** The demo ended: forget its handoff state and close any hand-off still in progress (nobody can join an ended call). */
+export async function closeEscalationsForEndedSession(sessionId: string): Promise<void> {
+  handoffs.clearSession(sessionId);
+  for (const row of await listEscalationsForSession(sessionId)) {
+    if (!isActiveEscalationStatus(row.status)) continue;
+    const closed = await updateEscalationIf(row.id, ACTIVE_ESCALATION_STATUSES, { status: 'RESOLVED', resolvedAt: new Date() });
+    if (closed) logger.info('Closed hand-off of an ended demo', { sessionId, escalationId: row.id });
+  }
+}
 
-/** Full transcript with display names, for the joining teammate. */
+/** Escalations of a session, newest first, each with its assignee's public summary (no email). */
+export async function listSessionEscalations(sessionId: string): Promise<SessionEscalation[]> {
+  const rows = await listEscalationsForSession(sessionId);
+  const members = await findTeamMembersByIds(rows.flatMap((row) => (row.assignedTeamMemberId ? [row.assignedTeamMemberId] : [])));
+  const byId = new Map(members.map((member) => [member.id, member]));
+  return rows.map((row) => toSessionEscalation(row, row.assignedTeamMemberId ? byId.get(row.assignedTeamMemberId) ?? null : null));
+}
+
+export function toSessionEscalation(row: EscalationRow, assignee: TeamMemberRow | null): SessionEscalation {
+  return { escalation: toEscalation(row), assignee: assignee ? toTeamMemberSummary(assignee) : null };
+}
+
+/** Full transcript with display names (prospect, MetaMate, teammates). */
 export async function getTranscript(sessionId: string): Promise<ConversationMessage[]> {
   const [rows, ctx] = await Promise.all([listMessages(sessionId), getSessionContext(sessionId)]);
   const names = new Map<string, string>([['AGENT', 'MetaMate'], ['PROSPECT', ctx?.prospect.name ?? 'Prospect']]);
-  return rows.map((r) => toMessage(r, names.get(r.speaker) ?? null));
+  const teammateIds = [...new Set(rows.flatMap((r) => (r.speaker === 'HUMAN' && r.teamMemberId ? [r.teamMemberId] : [])))];
+  const teammates = new Map((await findTeamMembersByIds(teammateIds)).map((m) => [m.id, m.name]));
+  return rows.map((r) => toMessage(r, r.speaker === 'HUMAN' ? (r.teamMemberId ? teammates.get(r.teamMemberId) ?? null : null) : names.get(r.speaker) ?? null));
 }
 
 /** The "handoff panel" for the joining teammate: path covered, trigger, inferred interest, transcript. */

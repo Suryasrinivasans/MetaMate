@@ -5,6 +5,7 @@ import type {
   DemoLobby,
   DemoSession,
   Escalation,
+  SessionEscalation,
   HandoffBundle,
   IssuedJoinKey,
   JoinDemoSessionResponse,
@@ -65,7 +66,8 @@ export async function getTranscript(sessionId: string, joinKey: string, signal?:
 }
 
 export async function listEscalations(sessionId: string, joinKey: string, signal?: AbortSignal): Promise<Escalation[]> {
-  return (await apiRequest<Escalation[]>(path(sessionId, '/escalations'), { signal, auth: { joinKey } })).data
+  // The API returns { escalation, assignee } pairs; the meeting UI only needs the escalation.
+  return (await apiRequest<SessionEscalation[]>(path(sessionId, '/escalations'), { signal, auth: { joinKey } })).data.map((item) => item.escalation)
 }
 
 /** Prospect's typed question. The reply also arrives as a conversation event. */
@@ -82,7 +84,7 @@ export async function askQuestion(sessionId: string, joinKey: string, text: stri
 
 /** Prospect's "Talk to a human". */
 export async function requestHuman(sessionId: string, joinKey: string, question: string): Promise<Escalation> {
-  return (await apiRequest<Escalation>(path(sessionId, '/escalate'), { method: 'POST', body: { question, joinKey }, timeoutMs: 30_000, auth: 'none' })).data
+  return (await apiRequest<SessionEscalation>(path(sessionId, '/escalate'), { method: 'POST', body: { question, joinKey }, timeoutMs: 30_000, auth: 'none' })).data.escalation
 }
 
 export async function saveFeedback(sessionId: string, joinKey: string, feedback: ProspectFeedbackRequest): Promise<void> {
@@ -102,7 +104,7 @@ export async function sendTeammateMessage(sessionId: string, joinKey: string, te
 
 /** Hand back to MetaMate (assigned teammate). Idempotent. */
 export async function resolveEscalation(escalationId: string, joinKey: string): Promise<Escalation> {
-  return (await apiRequest<Escalation>(`/escalations/${encodeURIComponent(escalationId)}/resolve`, { method: 'POST', body: { joinKey }, timeoutMs: 30_000, auth: 'none' })).data
+  return (await apiRequest<SessionEscalation>(`/escalations/${encodeURIComponent(escalationId)}/resolve`, { method: 'POST', body: { joinKey }, timeoutMs: 30_000, auth: 'none' })).data.escalation
 }
 
 /** Signed-in Support: their personal join key for a handoff assigned to them. */

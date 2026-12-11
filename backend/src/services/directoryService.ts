@@ -59,14 +59,15 @@ export async function getTeam(): Promise<TeamMember[]> {
 export async function addTeamMember(request: CreateTeamMemberRequest): Promise<TeamMember> {
   if (await findTeamMemberByEmail(request.email)) throw new AppError(409, 'EMAIL_IN_USE', 'Someone on the team already uses that email.');
   try {
-    return toTeamMember(
-      await insertTeamMember({
-        name: request.name.trim(),
-        email: request.email.trim(),
-        role: request.role,
-        availabilityStatus: request.availabilityStatus ?? 'AVAILABLE',
-      }),
-    );
+    const created = await insertTeamMember({
+      name: request.name.trim(),
+      email: request.email.trim(),
+      role: request.role,
+      availabilityStatus: request.availabilityStatus ?? 'AVAILABLE',
+    });
+    // null: the email's unique constraint fired (a concurrent insert).
+    if (!created) throw new AppError(409, 'EMAIL_IN_USE', 'Someone on the team already uses that email.');
+    return toTeamMember(created);
   } catch (error) {
     if (isUniqueViolation(error)) throw new AppError(409, 'EMAIL_IN_USE', 'Someone on the team already uses that email.');
     throw error;

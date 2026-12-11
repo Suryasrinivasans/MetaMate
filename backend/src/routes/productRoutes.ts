@@ -8,16 +8,16 @@ import type {
   UpdateProductRequest,
 } from '@metamate/shared';
 import { validate } from '../middleware/validateRequest.js';
-import { requireStaff } from '../middleware/auth.js';
+import { requireOperator } from '../middleware/operatorAuth.js';
 import { createProduct, getProduct, listProducts, updateProduct } from '../services/productService.js';
 import { MAX_PRODUCT_URL_LENGTH, parseProductUrl } from '../utils/normalizeUrl.js';
 
 /**
- * Product management API (Dev A). Admin only (staff bearer token, middleware/auth.ts).
+ * Product management API (Dev A). Admin sign-in or OPERATOR_API_KEY (middleware/operatorAuth.ts).
  * Support and prospects never call these.
  */
 export const productRoutes = Router();
-productRoutes.use(requireStaff('ADMIN'));
+productRoutes.use(requireOperator); // also guards /api/products/:id/knowledge, which is mounted after this router
 
 // ---------- Runtime validation (strict: unknown or immutable fields are rejected) ----------
 
